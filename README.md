@@ -129,9 +129,8 @@ Open the URL it prints (usually http://localhost:8501; the port changes if 8501 
 Type a request or click an example. Stop the server with Ctrl-C.
 
 The page has clickable example requests, movie cards with feedback buttons
-(I'll watch this / Seen it / Not for me), an "Agent trace" panel showing every step,
-and a comment form for testers. To let friends try it through a temporary public link,
-see [docs/SHARING.md](docs/SHARING.md).
+(I'll watch this / Seen it / Not for me), and an "Agent trace" panel showing every step.
+To let friends try it through a temporary public link, see [docs/SHARING.md](docs/SHARING.md).
 
 To ask one question without the web page:
 

@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -31,7 +30,6 @@ from agent.schemas import AgentResult, Pick  # noqa: E402
 from agent.trace import Trace  # noqa: E402
 
 POSTER_URL = "https://image.tmdb.org/t/p/w342{}"
-COMMENTS_FILE = Path(__file__).resolve().parents[1] / "feedback" / "comments.jsonl"
 # (button label, full prompt). Each one shows off a different feature.
 EXAMPLES = [
     ("🎬 Action with my 12-year-old (rating conflict)",
@@ -180,35 +178,7 @@ def sidebar(agent: MovieAgent) -> str | None:
         st.write("**Not for me:**", ", ".join(names.get(i, str(i)) for i in mem.rejected_ids) or "—")
         st.write("**Watching:**", ", ".join(names.get(i, str(i)) for i in mem.accepted_ids) or "—")
         st.write("**Dislikes:**", "; ".join(mem.disliked_traits) or "—")
-        comment_box()
     return chosen
-
-
-def comment_box() -> None:
-    """Lets testers leave a rating + comment. Saved on the computer running the app."""
-    st.subheader("💬 Leave a comment")
-    with st.form("comment", clear_on_submit=True):
-        rating = st.slider("How good were the recommendations?", 1, 5, 4)
-        text = st.text_area("What did you like or not like?", placeholder="Optional")
-        name = st.text_input("Your name", placeholder="Optional")
-        if st.form_submit_button("Send comment", width="stretch"):
-            history = st.session_state.history
-            last = next((h for h in reversed(history) if h["role"] == "assistant"), None)
-            last_prompt = next((h["content"] for h in reversed(history) if h["role"] == "user"), "")
-            entry = {
-                "time": datetime.now().isoformat(timespec="seconds"),
-                "session_id": st.session_state.memory.session_id,
-                "name": name.strip(),
-                "rating": rating,
-                "comment": text.strip(),
-                "last_prompt": last_prompt,
-                "last_picks": [p.title for p in last["result"].picks] if last else [],
-                "n_turns": len(history),
-            }
-            COMMENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-            with COMMENTS_FILE.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-            st.success("Thanks! Your comment was saved.")
 
 
 def main() -> None:
@@ -224,7 +194,7 @@ def main() -> None:
     example = sidebar(agent)
     st.title("What should we watch tonight?")
     st.caption("Describe your movie night. Every pick is checked against your rules, "
-               "and every quote comes from a real review. Requests and comments are saved on the "
+               "and every quote comes from a real review. Requests are saved on the "
                "computer hosting this demo for our course project.")
 
     history = st.session_state.history

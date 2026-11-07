@@ -51,22 +51,25 @@ tab 1 stops the demo.
 - **Anyone with the link can use it** while the tunnel is open. Share it only
   with the people you mean to, and stop it when you're done. You get a new random
   link each time.
-- **What gets saved, on your computer only:**
-  - every request and answer in `traces/YYYY-MM-DD.jsonl`
-  - comments from the sidebar form in `feedback/comments.jsonl`
-
-  Neither folder goes into git. The page tells visitors that requests are saved.
+- **What gets saved, on your computer only:** every request and answer, in
+  `traces/YYYY-MM-DD.jsonl`. This folder doesn't go into git. The page tells visitors
+  that requests are saved.
 - **Don't run the evaluation while friends are testing.** Both share the one
   local model, and everything gets slow.
 
-## Reading your friends' comments
+## Reading your friends' conversations
 
-Show every comment:
+Show every conversation, grouped by visitor, with local times:
 
 ```bash
-cat feedback/comments.jsonl
+python scripts/show_conversations.py
 ```
 
-Each line has the time, the rating (1-5), the comment, the friend's optional
-name, and the last request and picks they saw. Their full conversations are in
-`traces/`, matched by `session_id`.
+Only one day (the file name in `traces/`, a UTC date):
+
+```bash
+python scripts/show_conversations.py 2026-11-08
+```
+
+Each block is one visitor's session: what they typed, the feedback buttons they
+clicked, and the movies the agent returned.

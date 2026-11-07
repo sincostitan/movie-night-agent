@@ -1,0 +1,10 @@
+{
+  "model": "sentence-transformers/all-MiniLM-L6-v2",
+  "n_chunks": 27758,
+  "n_review_chunks": 24758,
+  "n_movies": 3000,
+  "n_movies_with_reviews": 2719,
+  "built_at": "2026-11-07T10:05:41+00:00",
+  "movies_sha": "9d2f013517315372",
+  "reviews_sha": "9ad32726e15e9071"
+}

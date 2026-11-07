@@ -322,11 +322,11 @@ and caches the result in `eval/cache/`.
 2. **Catalogue.** About 3,000 movies from `/discover` sorted by vote count, at least 500 votes. Movies with no reviews stay in the table but can't be shortlisted. First fetch (2026-11-07): 3,000 movies, 11,998 reviews, 91% of movies have at least one review, 96% have a US rating. The catalogue holds only one documentary.
 3. **Age rule:** under 10 → PG, 10-16 → PG-13, adults → no limit. Unrated is blocked when a limit applies.
 4. **`include_genres` is any-of**, not all-of.
-5. **numpy instead of FAISS/Chroma.** This is simpler and exact at our scale, and `ChunkIndex` hides the choice.
-6. **Retry split** (relax vs rechoose), the relaxation ladder and the never-relax list, as in §5.
-7. **Violation rate against gold constraints.** This needs hand-labelled gold for every test case.
+5. **Data snapshot lives in git** (`data/*.parquet`, `data/index/`, about 61 MB). Everyone uses the same movies and reviews, and nobody needs a TMDB key. Rebuild only by team agreement.
+6. **numpy instead of FAISS/Chroma.** This is simpler and exact at our scale, and `ChunkIndex` hides the choice.
+7. **Retry split** (relax vs rechoose), the relaxation ladder and the never-relax list, as in §5.
+8. **Violation rate against gold constraints.** This needs hand-labelled gold for every test case.
 
 ### Open
 
-- **Data snapshot sharing.** Fetch once and share the same files with everyone, either through git or a shared drive.
 - **Judge model.** Ideally a different model from the agent, and free as well.

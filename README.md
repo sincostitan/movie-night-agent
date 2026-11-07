@@ -45,7 +45,7 @@ agent/      the agent: schemas, llm client, extract, conflicts, filter,
             retrieve, choose, verify, relax, memory, trace, orchestrator
   prompts/  prompt templates (versioned with the code)
 app/        Streamlit demo
-data/       one-off TMDB fetch + index build (outputs are not in git)
+data/       movie snapshot (parquet + embedding index) and the scripts that built it
 eval/       test set, runner, baseline, metrics, LLM judge, results/
 tests/      offline unit tests (no network, no LLM)
 docs/       architecture, work plan, report material
@@ -60,13 +60,23 @@ Run each command on its own, from the project folder. Don't paste several lines 
 
 ### 1. First-time setup (once per computer)
 
-Install [Ollama](https://ollama.com), open it, then download the model:
+Get the code (or download the ZIP from GitHub and unzip it), then go into the folder:
+
+```bash
+git clone https://github.com/sincostitan/movie-night-agent.git
+```
+
+```bash
+cd movie-night-agent
+```
+
+Install [Ollama](https://ollama.com), open it, then download the model (about 7.6 GB):
 
 ```bash
 ollama pull qwen3.5:9b
 ```
 
-Create a Python environment (Python 3.11 or newer) and install the packages:
+Create a Python environment (Python 3.11 or newer) and install the packages (about 1.5 GB):
 
 ```bash
 python3 -m venv .venv
@@ -86,12 +96,16 @@ Create your settings file:
 cp .env.example .env
 ```
 
-Open `.env` and paste your free [TMDB API key](https://www.themoviedb.org/settings/api) after `TMDB_API_KEY=`.
+That's it. **The movie data is already in the repo** (`data/movies.parquet`,
+`data/reviews.parquet`, `data/index/`), so you need no TMDB key. The small
+embedding model (about 90 MB) downloads automatically the first time you run the app.
 
-### 2. Build the movie data (once, about 10 minutes)
+### 2. Rebuilding the movie data (optional, only to refresh it)
 
-This is the only step that uses the internet (TMDB). It writes `data/movies.parquet`,
-`data/reviews.parquet` and `data/index/`. These files are not in git.
+Only do this if you want newer movies or reviews. You need a free
+[TMDB API key](https://www.themoviedb.org/settings/api) in `.env` after `TMDB_API_KEY=`.
+It takes about 10 minutes, and it changes the data everyone's eval results are based on,
+so agree on it as a team first.
 
 ```bash
 python -m data.fetch_tmdb --n 3000

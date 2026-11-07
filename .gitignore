@@ -12,10 +12,10 @@ venv/
 .ruff_cache/
 *.egg-info/
 
-# data artifacts (shared as a snapshot outside git)
+# data: the built snapshot (data/*.parquet, data/index/) IS committed so nobody
+# has to call TMDB; only the raw download cache stays local
 data/raw/
-data/*.parquet
-data/index/
+data/*.parquet,
 
 # runtime output
 traces/

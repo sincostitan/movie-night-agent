@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -30,12 +31,29 @@ from agent.schemas import AgentResult, Pick  # noqa: E402
 from agent.trace import Trace  # noqa: E402
 
 POSTER_URL = "https://image.tmdb.org/t/p/w342{}"
+COMMENTS_FILE = Path(__file__).resolve().parents[1] / "feedback" / "comments.jsonl"
+# (button label, full prompt). Each one shows off a different feature.
 EXAMPLES = [
-    "Find me a movie that is not fantasy, something exciting and not boring, I have around 2 hours, "
-    "no old 90's movies, I will watch it with my 12-year-old son, I like Mission Impossible or John Wick.",
-    "A feel-good animated movie for family night with my 6 year old, under 100 minutes.",
-    "Smart sci-fi from the 2010s, I loved Arrival and Interstellar. No horror please.",
-    "A G-rated horror movie released after 2023 that is under 60 minutes.",
+    ("🎬 Action with my 12-year-old (rating conflict)",
+     "Find me a movie that is not fantasy, something exciting and not boring, I have around 2 hours, "
+     "no old 90's movies, I will watch it with my 12-year-old son, I like Mission Impossible or John Wick."),
+    ("🧸 Animated family night, 6-year-old",
+     "A feel-good animated movie for family night with my 6 year old, under 100 minutes."),
+    ("🚀 Smart 2010s sci-fi, no horror",
+     "Smart sci-fi from the 2010s, I loved Arrival and Interstellar. No horror please."),
+    ("💑 Date-night rom-com under 2 hours",
+     "A romantic comedy for date night, nothing longer than 2 hours."),
+    ("👻 Scary but not gory, recent",
+     "I want a scary horror movie but not too gory, from the last 5 years."),
+    ("🦸 Like Deadpool, with my 9-year-old",
+     "A movie like Deadpool for my 9 year old nephew and me."),
+    ("🎠 Like Toy Story, but no animation",
+     "No animation please, but something like Toy Story for the family. The kids are 7 and 11."),
+    ("🕵️ Dark crime thriller like Se7en",
+     "A dark crime thriller like Se7en or Zodiac. I'm an adult, any length is fine."),
+    ("🎲 Surprise me", "I'm bored, surprise me."),
+    ("⛔ Impossible: G-rated horror under 60 min",
+     "A G-rated horror movie released after 2023 that is under 60 minutes."),
 ]
 STATUS_LABEL = {
     "ok": "✅ All picks verified",
@@ -150,8 +168,10 @@ def sidebar(agent: MovieAgent) -> str | None:
             st.rerun()
         st.subheader("Try an example")
         chosen = None
-        for i, ex in enumerate(EXAMPLES):
-            if st.button(ex[:70] + ("…" if len(ex) > 70 else ""), key=f"ex{i}", width="stretch"):
+        st.caption("Click one, or type your own below. After an answer you can type "
+                   "feedback like \"too violent\" or \"something shorter\".")
+        for i, (label, ex) in enumerate(EXAMPLES):
+            if st.button(label, key=f"ex{i}", help=ex, width="stretch"):
                 chosen = ex
         mem = st.session_state.memory
         st.subheader("Session memory")
@@ -160,11 +180,40 @@ def sidebar(agent: MovieAgent) -> str | None:
         st.write("**Not for me:**", ", ".join(names.get(i, str(i)) for i in mem.rejected_ids) or "—")
         st.write("**Watching:**", ", ".join(names.get(i, str(i)) for i in mem.accepted_ids) or "—")
         st.write("**Dislikes:**", "; ".join(mem.disliked_traits) or "—")
+        comment_box()
     return chosen
 
 
+def comment_box() -> None:
+    """Lets testers leave a rating + comment. Saved on the computer running the app."""
+    st.subheader("💬 Leave a comment")
+    with st.form("comment", clear_on_submit=True):
+        rating = st.slider("How good were the recommendations?", 1, 5, 4)
+        text = st.text_area("What did you like or not like?", placeholder="Optional")
+        name = st.text_input("Your name", placeholder="Optional")
+        if st.form_submit_button("Send comment", width="stretch"):
+            history = st.session_state.history
+            last = next((h for h in reversed(history) if h["role"] == "assistant"), None)
+            last_prompt = next((h["content"] for h in reversed(history) if h["role"] == "user"), "")
+            entry = {
+                "time": datetime.now().isoformat(timespec="seconds"),
+                "session_id": st.session_state.memory.session_id,
+                "name": name.strip(),
+                "rating": rating,
+                "comment": text.strip(),
+                "last_prompt": last_prompt,
+                "last_picks": [p.title for p in last["result"].picks] if last else [],
+                "n_turns": len(history),
+            }
+            COMMENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with COMMENTS_FILE.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            st.success("Thanks! Your comment was saved.")
+
+
 def main() -> None:
-    st.set_page_config(page_title="Movie Night Agent", page_icon="🎬", layout="wide")
+    st.set_page_config(page_title="Movie Night Agent", page_icon="🎬", layout="wide",
+                       initial_sidebar_state="expanded")
     init_state()
     try:
         agent = load_agent()
@@ -175,9 +224,16 @@ def main() -> None:
     example = sidebar(agent)
     st.title("What should we watch tonight?")
     st.caption("Describe your movie night. Every pick is checked against your rules, "
-               "and every quote comes from a real review.")
+               "and every quote comes from a real review. Requests and comments are saved on the "
+               "computer hosting this demo for our course project.")
 
     history = st.session_state.history
+    if not history:  # welcome screen: examples in the main area too (sidebar is hidden on phones)
+        st.markdown("**Try one of these, or type your own request below:**")
+        cols = st.columns(2)
+        for i, (label, ex) in enumerate(EXAMPLES):
+            if cols[i % 2].button(label, key=f"main_ex{i}", help=ex, width="stretch"):
+                example = ex
     last_assistant = max((i for i, h in enumerate(history) if h["role"] == "assistant"), default=-1)
     feedback = None
     for i, h in enumerate(history):

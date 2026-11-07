@@ -19,6 +19,7 @@ data/*.parquet,
 
 # runtime output
 traces/
+feedback/
 eval/cache/
 eval/results/*/traces.jsonl
 

@@ -33,7 +33,7 @@ from dotenv import load_dotenv
 from agent.llm import Message
 from agent.memory import Feedback
 from agent.orchestrator import AgentConfig, MovieAgent, new_memory
-from agent.trace import Trace, Tracer
+from agent.trace import Tracer
 from eval.baseline import run_baseline
 from eval.dataset import EvalCase, load_testset
 from eval.judge import judge_client, judge_pick
@@ -116,19 +116,6 @@ def run_baseline_case(llm, case: EvalCase, cat: Catalogue):
     return records, traces, status, [], None, followup_ok
 
 
-def judge_records(records: list[PickRecord], case: EvalCase, cat: Catalogue, jllm) -> None:
-    for r in records:
-        row = cat.row(r.movie_id) if r.movie_id is not None else None
-        if row is None:
-            r.relevance, r.judge_rationale = 1.0, "movie does not exist"
-            continue
-        try:
-            s = judge_pick(case.prompt, row, jllm)
-            r.relevance, r.judge_rationale = float(s.score), s.rationale
-        except Exception as exc:  # noqa: BLE001
-            r.judge_rationale = f"judge failed: {exc}"
-
-
 def write_summary(summary: pd.DataFrame, path: Path, header: str) -> None:
     cols = list(summary.columns)
     lines = [header, "", "| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
@@ -155,12 +142,11 @@ def run(systems: list[str], ids: list[str] | None, judge: bool, repeats: int) ->
         "agent_no_verifier": MovieAgent(agent.movies, agent.index, agent.embedder, agent.llm,
                                         AgentConfig(use_verifier=False, trace_dir=None)),
     }
-    jllm = judge_client() if judge else None
     meta = json.loads(Path("data/index/meta.json").read_text())
     config = {
         "systems": systems, "n_cases": len(cases), "repeats": repeats, "judge": judge,
         "llm": f"{agent.llm.provider}/{agent.llm.model}",
-        "judge_llm": f"{jllm.provider}/{jllm.model}" if jllm else None,
+        "judge_llm": None,
         "data": {k: meta[k] for k in ("movies_sha", "reviews_sha", "n_movies", "built_at")},
         "code": _git_sha(), "started_at": datetime.now().isoformat(timespec="seconds"),
     }
@@ -173,12 +159,14 @@ def run(systems: list[str], ids: list[str] | None, judge: bool, repeats: int) ->
         for system in systems:
             for rep in range(repeats):
                 t0 = time.perf_counter()
-                if system == "baseline":
-                    recs, traces, status, detected, applied, fu = run_baseline_case(agent.llm, case, cat)
-                else:
-                    recs, traces, status, detected, applied, fu = run_agent_case(agents[system], case, cat)
-                if jllm is not None:
-                    judge_records(recs, case, cat, jllm)
+                try:
+                    if system == "baseline":
+                        recs, traces, status, detected, applied, fu = run_baseline_case(agent.llm, case, cat)
+                    else:
+                        recs, traces, status, detected, applied, fu = run_agent_case(agents[system], case, cat)
+                except Exception as exc:  # noqa: BLE001 - one broken case must not kill a long run
+                    print(f"  ! {case.id} {system} crashed: {exc!r}", flush=True)
+                    recs, traces, status, detected, applied, fu = [], [], "error", [], None, None
                 row = score_request(case, system, recs, traces, status, detected, applied, fu)
                 row["repeat"] = rep
                 rows.append(row)
@@ -192,13 +180,62 @@ def run(systems: list[str], ids: list[str] | None, judge: bool, repeats: int) ->
         pd.DataFrame(rows).to_csv(out_dir / "per_request.csv", index=False)
         records_frame(all_records).to_csv(out_dir / "picks.csv", index=False)
 
-    per_request = pd.DataFrame(rows)
+    finalize(out_dir)
+    if judge:
+        judge_results(out_dir, cat=cat)
+    return out_dir
+
+
+def finalize(out_dir: Path) -> pd.DataFrame:
+    """(Re)build summary.csv / summary.md from per_request.csv."""
+    config = json.loads((out_dir / "config.json").read_text())
+    per_request = pd.read_csv(out_dir / "per_request.csv")
     summary = aggregate(per_request)
     summary.to_csv(out_dir / "summary.csv", index=False)
     write_summary(summary, out_dir / "summary.md",
-                  f"# Eval {out_dir.name}: {len(cases)} cases, LLM {config['llm']}, judge {config['judge_llm']}")
+                  f"# Eval {out_dir.name}: {config['n_cases']} cases, LLM {config['llm']}, "
+                  f"judge {config.get('judge_llm')}")
     print("\n" + (out_dir / "summary.md").read_text())
-    return out_dir
+    return summary
+
+
+def judge_results(out_dir: Path, cat: Catalogue | None = None) -> None:
+    """Separate pass: score every pick in picks.csv with the judge model, then
+    update per_request.csv and the summary. Runs after all systems so the local
+    judge model is loaded once instead of swapping models for every case."""
+    load_dotenv()
+    cat = cat or Catalogue.load()
+    cases = {c.id: c for c in load_testset()}
+    jllm = judge_client()
+    picks = pd.read_csv(out_dir / "picks.csv")
+    scores, notes = [], []
+    print(f"judging {len(picks)} picks with {jllm.provider}/{jllm.model}", flush=True)
+    for i, p in enumerate(picks.itertuples(), start=1):
+        row = cat.row(int(p.movie_id)) if pd.notna(p.movie_id) else None
+        if row is None:
+            scores.append(1.0)
+            notes.append("movie does not exist")
+            continue
+        try:
+            s = judge_pick(cases[p.request_id].prompt, row, jllm)
+            scores.append(float(s.score))
+            notes.append(s.rationale)
+        except Exception as exc:  # noqa: BLE001
+            scores.append(None)
+            notes.append(f"judge failed: {exc}")
+        if i % 25 == 0:
+            print(f"  judged {i}/{len(picks)}", flush=True)
+    picks["relevance"], picks["judge_rationale"] = scores, notes
+    picks.to_csv(out_dir / "picks.csv", index=False)
+
+    per_request = pd.read_csv(out_dir / "per_request.csv")
+    means = picks.groupby(["system", "request_id"])["relevance"].mean()
+    per_request["relevance_mean"] = [means.get((r.system, r.id)) for r in per_request.itertuples()]
+    per_request.to_csv(out_dir / "per_request.csv", index=False)
+    config = json.loads((out_dir / "config.json").read_text())
+    config["judge"], config["judge_llm"] = True, f"{jllm.provider}/{jllm.model}"
+    (out_dir / "config.json").write_text(json.dumps(config, indent=2))
+    finalize(out_dir)
 
 
 def main() -> None:
@@ -207,8 +244,13 @@ def main() -> None:
     parser.add_argument("--ids", default=None, help="Comma-separated test ids (default: all).")
     parser.add_argument("--no-judge", action="store_true", help="Skip LLM-judge relevance (faster).")
     parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--judge-only", metavar="RESULTS_DIR", default=None,
+                        help="Only run the LLM judge on an existing results folder.")
     args = parser.parse_args()
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    if args.judge_only:
+        judge_results(Path(args.judge_only))
+        return
     run(
         systems=args.systems.split(","),
         ids=args.ids.split(",") if args.ids else None,

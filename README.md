@@ -128,6 +128,11 @@ streamlit run app/streamlit_app.py
 Open the URL it prints (usually http://localhost:8501; the port changes if 8501 is busy).
 Type a request or click an example. Stop the server with Ctrl-C.
 
+The page has clickable example requests, movie cards with feedback buttons
+(I'll watch this / Seen it / Not for me), an "Agent trace" panel showing every step,
+and a comment form for testers. To let friends try it through a temporary public link,
+see [docs/SHARING.md](docs/SHARING.md).
+
 To ask one question without the web page:
 
 ```bash
@@ -148,7 +153,7 @@ Quick eval on two requests:
 python -m eval.run_eval --ids s001,s005 --no-judge
 ```
 
-Full eval (30 requests x 3 systems, takes hours on a laptop):
+Full eval (30 requests x 3 systems plus the judge, about 1.5 hours on a laptop):
 
 ```bash
 python -m eval.run_eval
@@ -158,22 +163,29 @@ Results go to `eval/results/<timestamp>/`. `summary.md` there is the results tab
 
 ## Results
 
-*Placeholder: filled from `eval/results/<run>/summary.md`.*
+Run `20261107_195811`, 30 test requests, each answered by three systems. Lower is better
+for the first four columns.
 
-| system | violation rate ↓ | title halluc. ↓ | quote halluc. ↓ | relevance (1-5) ↑ | LLM calls | tokens | latency p50 |
-|---|---|---|---|---|---|---|---|
-| baseline (LLM only) | – | – | – | – | – | – | – |
-| agent, no verifier | – | – | – | – | – | – | – |
-| **agent** | – | – | – | – | – | – | – |
+| system | rule violations ↓ | made-up titles ↓ | made-up quotes ↓ | wrong outcome ↓ | relevance (1-5) ↑ | LLM calls | tokens | latency p50 |
+|---|---|---|---|---|---|---|---|---|
+| baseline (LLM only) | 46.3% | 3.7% | 100% | 13.3% | 3.82 | 1.2 | 643 | 19 s |
+| agent, no verifier | 0% | 0% | 4.1% | 0% | 4.15 | 2.3 | 5,887 | 36 s |
+| **agent** | **0%** | **0%** | **0%** | **0%** | 4.01 | 2.4 | 5,942 | 59 s |
 
-Test set: – cases (– standard, – conflict, – impossible, – vague, – multi-turn). Model: –. Data snapshot: –.
+- **Rules:** almost half of the plain LLM's picks break a hard requirement, such as an R-rated
+  movie for a 12-year-old or a film that is too long or too old. The agent's picks break none,
+  because code filters the catalogue before the LLM chooses.
+- **Quotes:** none of the plain LLM's "review quotes" exist. Without the verifier, 4 of the agent's 97
+  quotes were not real either. With the verifier there were 0.
+- **Impossible requests:** the plain LLM recommended movies anyway in 4 of 5 cases. The agent
+  loosened what it could, told the user, and returned no picks or one honest pick.
+- **Relevance** is about the same for all three, so the agent's gain is in correctness, not taste.
+- **Cost:** the agent uses about 2.4 LLM calls and 9× the tokens per request.
 
-## Team
+Details, per-category numbers, failure cases and caveats: [docs/RESULTS.md](docs/RESULTS.md).
 
-| member | role | main contributions |
-|---|---|---|
-| – | Agent engineer | – |
-| – | Evaluation lead | – |
-| – | Demo + integration | – |
+Test set: 30 cases (10 standard, 7 conflict, 5 impossible, 4 vague, 4 multi-turn). Model:
+`qwen3.5:9b` via Ollama. Judge: `qwen3:4b-instruct`. Data snapshot: 3,000 TMDB movies
+(`movies_sha 9d2f013517315372`).
 
 Movie data from [TMDB](https://www.themoviedb.org/). This product uses the TMDB API but is not endorsed or certified by TMDB.

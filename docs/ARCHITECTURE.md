@@ -326,7 +326,4 @@ and caches the result in `eval/cache/`.
 6. **numpy instead of FAISS/Chroma.** This is simpler and exact at our scale, and `ChunkIndex` hides the choice.
 7. **Retry split** (relax vs rechoose), the relaxation ladder and the never-relax list, as in §5.
 8. **Violation rate against gold constraints.** This needs hand-labelled gold for every test case.
-
-### Open
-
-- **Judge model.** Ideally a different model from the agent, and free as well.
+9. **Judge model: `qwen3:4b-instruct`** through Ollama. It is free and a different model from the agent, which reduces self-preference. It runs as a separate pass after all answers (`--judge-only` reruns only this pass). Results are in [RESULTS.md](RESULTS.md).

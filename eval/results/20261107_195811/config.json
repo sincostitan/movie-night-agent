@@ -1,0 +1,20 @@
+{
+  "systems": [
+    "agent",
+    "agent_no_verifier",
+    "baseline"
+  ],
+  "n_cases": 30,
+  "repeats": 1,
+  "judge": true,
+  "llm": "ollama/qwen3.5:9b",
+  "judge_llm": "ollama/qwen3:4b-instruct",
+  "data": {
+    "movies_sha": "9d2f013517315372",
+    "reviews_sha": "9ad32726e15e9071",
+    "n_movies": 3000,
+    "built_at": "2026-11-07T10:05:41+00:00"
+  },
+  "code": "c7b27bd",
+  "started_at": "2026-11-07T19:58:17"
+}

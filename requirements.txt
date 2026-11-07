@@ -1,0 +1,29 @@
+# Python 3.11+. Pin exact versions with `pip freeze > requirements.lock`
+# once everyone's environment works, and use the lock for the final eval run.
+
+# data
+pandas>=2.2
+pyarrow>=15
+numpy>=1.26
+requests>=2.31
+tenacity>=8.2          # retry/backoff for TMDB fetch
+tqdm>=4.66
+
+# retrieval (local embeddings, all-MiniLM-L6-v2)
+sentence-transformers>=3.0
+
+# agent
+pydantic>=2.7
+python-dotenv>=1.0
+rapidfuzz>=3.6         # fuzzy title matching (similar_to lookup, baseline eval)
+
+# demo
+streamlit>=1.38
+
+# LLM provider SDKs (free options)
+ollama>=0.4            # local models, default
+# google-genai>=1.0    # optional: Gemini free tier as a fallback
+
+# dev
+pytest>=8.0
+ruff>=0.5

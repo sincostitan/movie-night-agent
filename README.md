@@ -53,8 +53,10 @@ docs/       architecture, work plan, report material
 
 ## How to run
 
-Everything is free. The LLM runs on your own computer through [Ollama](https://ollama.com),
-so there's no key and no cost. One answer takes about 30-90 seconds on a laptop.
+Everything is free. By default the LLM runs in the cloud on Google Gemini's free tier
+(`gemini-3.5-flash-lite`): you need a free key, and one answer takes about 5-20 seconds. You can instead run it
+on your own computer with [Ollama](https://ollama.com): no key, but about 30-90 seconds per
+answer and a 7.6 GB download.
 
 Run each command on its own, from the project folder. Don't paste several lines at once.
 
@@ -68,12 +70,6 @@ git clone https://github.com/sincostitan/movie-night-agent.git
 
 ```bash
 cd movie-night-agent
-```
-
-Install [Ollama](https://ollama.com), open it, then download the model (about 7.6 GB):
-
-```bash
-ollama pull qwen3.5:9b
 ```
 
 Create a Python environment (Python 3.11 or newer) and install the packages (about 1.5 GB):
@@ -95,6 +91,14 @@ Create your settings file:
 ```bash
 cp .env.example .env
 ```
+
+Get a free Gemini key: sign in at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
+with a Google account, click **Create API key**, and copy it. Open `.env` in a text editor and paste it after `LLM_API_KEY=`
+(no spaces, no quotes). Never share or commit this key.
+
+*Local alternative (no key):* install [Ollama](https://ollama.com), run
+`ollama pull qwen3.5:9b`, and in `.env` use the "B) Ollama" lines instead of the Gemini ones.
+Limits and details: [docs/CLOUD_LLM.md](docs/CLOUD_LLM.md).
 
 That's it. **The movie data is already in the repo** (`data/movies.parquet`,
 `data/reviews.parquet`, `data/index/`), so you need no TMDB key. The small
@@ -122,15 +126,20 @@ source .venv/bin/activate
 ```
 
 ```bash
-streamlit run app/streamlit_app.py
+streamlit run app/streamlit_app.py --server.address localhost
 ```
 
 Open the URL it prints (usually http://localhost:8501; the port changes if 8501 is busy).
+`--server.address localhost` keeps it reachable only from your own computer.
 Type a request or click an example. Stop the server with Ctrl-C.
 
 The page has clickable example requests, movie cards with feedback buttons
-(I'll watch this / Seen it / Not for me), and an "Agent trace" panel showing every step.
-To let friends try it through a temporary public link, see [docs/SHARING.md](docs/SHARING.md).
+(I'll watch this / Seen it / Not for me), an **Agent pipeline** panel that lights up each
+step live while the agent works, a reasoning log, and the full JSON trace of every step.
+
+To host it permanently for free (a public link, laptop off), see
+[docs/DEPLOY.md](docs/DEPLOY.md). For a quick temporary link from your own computer, see
+[docs/SHARING.md](docs/SHARING.md).
 
 To ask one question without the web page:
 
@@ -152,13 +161,25 @@ Quick eval on two requests:
 python -m eval.run_eval --ids s001,s005 --no-judge
 ```
 
-Full eval (30 requests x 3 systems plus the judge, about 1.5 hours on a laptop):
+Full eval (30 requests x 3 systems plus the judge):
 
 ```bash
 python -m eval.run_eval
 ```
 
 Results go to `eval/results/<timestamp>/`. `summary.md` there is the results table.
+
+On a free cloud tier the full eval needs a few hundred LLM calls, which can be more than
+one model's daily allowance. When a daily limit runs out, the eval **stops by itself, keeps
+everything finished so far,** and prints the command to continue, for example:
+
+```bash
+python -m eval.run_eval --resume eval/results/20261122_101500
+```
+
+Run that the next day (or when the printed wait is over), as many times as needed. If the
+judge pass stops, continue it with `--judge-only` and the same folder. See
+[docs/CLOUD_LLM.md](docs/CLOUD_LLM.md) for the limits and how to check your usage.
 
 ## Results
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -20,11 +21,11 @@ from agent.choose import choose
 from agent.conflicts import lookup_titles, resolve
 from agent.extract import extract
 from agent.filter import hard_filter
-from agent.llm import LLMClient, get_client
+from agent.llm import LLMClient, RateLimitError, get_client, human_wait
 from agent.memory import Feedback, SessionMemory, Turn
 from agent.retrieve import ChunkIndex, Embedder, retrieve
 from agent.schemas import AgentResult, Candidate, Conflict, Pick, PickCheck, Relaxation
-from agent.trace import Trace, Tracer
+from agent.trace import Trace, TraceEvent, Tracer
 from agent.verify import MIN_VALID_PICKS, verify
 
 log = logging.getLogger(__name__)
@@ -47,6 +48,7 @@ class AgentConfig:
     max_retries: int = 2
     use_verifier: bool = True   # False = ablation "agent_no_verifier" for the eval
     trace_dir: Path | None = Path("traces")
+    raise_rate_limits: bool = False  # True in the eval: stop the run instead of scoring an error
 
 
 class MovieAgent:
@@ -79,14 +81,25 @@ class MovieAgent:
     # ------------------------------------------------------------------ #
 
     def recommend(
-        self, prompt: str, memory: SessionMemory, request_id: str | None = None
+        self, prompt: str, memory: SessionMemory, request_id: str | None = None,
+        on_step: Callable[[str, TraceEvent], None] | None = None,
     ) -> tuple[AgentResult, Trace]:
         """Run the full loop once. Never raises on LLM failures: returns
-        status="error" with the trace so the demo and eval can show what happened."""
+        status="error" with the trace so the demo and eval can show what happened.
+
+        `on_step(phase, event)` is called as each step starts and ends (the demo
+        uses it to light up its pipeline panel live)."""
         tracer = Tracer(prompt, system=self.system_name, session_id=memory.session_id,
-                        request_id=request_id)
+                        request_id=request_id, on_event=on_step)
         try:
             result = self._run(prompt, memory, tracer)
+        except RateLimitError as exc:
+            if self.config.raise_rate_limits:
+                raise
+            result = AgentResult(
+                status="error",
+                message=("The free cloud model has reached its usage limit. Please try again in "
+                         f"{human_wait(exc.retry_after_s)}." + (" (The daily quota ran out.)" if exc.daily else "")))
         except Exception as exc:  # noqa: BLE001 - surface any failure in the trace/UI
             log.exception("agent run failed")
             result = AgentResult(status="error", message=f"Something went wrong: {exc}")
@@ -157,7 +170,15 @@ class MovieAgent:
                 break
             attempt += 1
 
-        return self._build_result(request, res.conflicts, applied, relaxations, passed[:3])
+        return self._build_result(request, res.conflicts, applied, relaxations,
+                                  self._catalogue_titles(passed[:3]))
+
+    def _catalogue_titles(self, picks: list[Pick]) -> list[Pick]:
+        """Show the catalogue's own title, not the LLM's copy of it (which sometimes
+        adds the year, e.g. "xXx (2002)", so the page would show the year twice)."""
+        titles = dict(zip(self.movies.movie_id, self.movies.title))
+        return [p.model_copy(update={"title": titles[p.movie_id]}) if p.movie_id in titles else p
+                for p in picks]
 
     @staticmethod
     def _build_result(request, conflicts: list[Conflict], applied, relaxations: list[Relaxation],
@@ -179,7 +200,8 @@ class MovieAgent:
     # ------------------------------------------------------------------ #
 
     def handle_feedback(
-        self, feedback: Feedback, memory: SessionMemory
+        self, feedback: Feedback, memory: SessionMemory,
+        on_step: Callable[[str, TraceEvent], None] | None = None,
     ) -> tuple[AgentResult, Trace] | None:
         """Store feedback; for "seen"/"reject"/"free_text" re-run `recommend`
         with the previous prompt plus the feedback. "accept" just records it."""
@@ -192,7 +214,8 @@ class MovieAgent:
             "reject": f"Not {memory.shown_titles.get(feedback.movie_id, 'that one')}. {feedback.text}".strip(),
             "free_text": feedback.text,
         }[feedback.kind]
-        return self.recommend(f"{last_prompt}\n\nFeedback on the last suggestions: {note}", memory)
+        return self.recommend(f"{last_prompt}\n\nFeedback on the last suggestions: {note}", memory,
+                              on_step=on_step)
 
 
 def new_memory() -> SessionMemory:

@@ -318,7 +318,7 @@ and caches the result in `eval/cache/`.
 
 ### Decided
 
-1. **LLM: free only.** The default is a local model through Ollama (`qwen3.5:9b`), which is free, needs no key and has no rate limits. A free hosted tier (e.g. Gemini) is a fallback behind the same `llm.py` interface, in case a teammate's laptop is too slow. Freeze the model before the final eval run.
+1. **LLM: free only.** The default is Google Gemini's free cloud tier (`GeminiClient`, `gemini-3.5-flash-lite`, see [CLOUD_LLM.md](CLOUD_LLM.md)): fast, and anyone can try the hosted demo without installing a model. Flash-Lite is Google's smallest current model, chosen to stay close to the local 9B model so the agent's checks still have errors to catch. Groq was tried first but is blocked in our region, so it was dropped. A local model through Ollama (`qwen3.5:9b`) is the no-key alternative behind the same `llm.py` interface; the first eval run used it. Freeze the model before the final eval run.
 2. **Catalogue.** About 3,000 movies from `/discover` sorted by vote count, at least 500 votes. Movies with no reviews stay in the table but can't be shortlisted. First fetch (2026-11-07): 3,000 movies, 11,998 reviews, 91% of movies have at least one review, 96% have a US rating. The catalogue holds only one documentary.
 3. **Age rule:** under 10 → PG, 10-16 → PG-13, adults → no limit. Unrated is blocked when a limit applies.
 4. **`include_genres` is any-of**, not all-of.

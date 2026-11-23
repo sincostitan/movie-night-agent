@@ -1,5 +1,9 @@
-# Python 3.11+. Pin exact versions with `pip freeze > requirements.lock`
+# Python 3.11+ (3.12 recommended). Pin exact versions with `pip freeze > requirements.lock`
 # once everyone's environment works, and use the lock for the final eval run.
+
+# CPU-only PyTorch (pulled in by sentence-transformers). Without this line a Linux
+# host such as Streamlit Community Cloud downloads several GB of unused GPU libraries.
+--extra-index-url https://download.pytorch.org/whl/cpu
 
 # data
 pandas>=2.2
@@ -18,11 +22,10 @@ python-dotenv>=1.0
 rapidfuzz>=3.6         # fuzzy title matching (similar_to lookup, baseline eval)
 
 # demo
-streamlit>=1.38
+streamlit>=1.67         # the page uses recent layout options
 
-# LLM provider SDKs (free options)
-ollama>=0.4            # local models, default
-# google-genai>=1.0    # optional: Gemini free tier as a fallback
+# LLM providers (Gemini, Ollama) are called over plain HTTP with `requests`,
+# so no provider SDK is needed.
 
 # dev
 pytest>=8.0

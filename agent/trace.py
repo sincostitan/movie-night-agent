@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -101,8 +101,12 @@ def _now() -> datetime:
 class Tracer:
     def __init__(self, user_prompt: str, *, system: str = "agent",
                  session_id: str | None = None, request_id: str | None = None,
-                 enabled: bool = True) -> None:
+                 enabled: bool = True,
+                 on_event: Callable[[str, TraceEvent], None] | None = None) -> None:
         self.enabled = enabled
+        # Optional live hook (the demo's pipeline panel): called with ("start", ev)
+        # when a step begins and ("end", ev) / ("error", ev) when it finishes.
+        self.on_event = on_event
         self._t0 = time.perf_counter()
         self.trace = Trace(
             trace_id=uuid.uuid4().hex[:12],
@@ -127,6 +131,7 @@ class Tracer:
         """Time a step and append its event to the trace."""
         ev = TraceEvent(step=name, attempt=attempt, started_at=_now())
         t0 = time.perf_counter()
+        self._notify("start", ev)
         try:
             yield ev
         except Exception as exc:
@@ -136,6 +141,15 @@ class Tracer:
             ev.latency_ms = round((time.perf_counter() - t0) * 1000, 1)
             if self.enabled:
                 self.trace.events.append(ev)
+            self._notify("error" if ev.error else "end", ev)
+
+    def _notify(self, phase: str, ev: TraceEvent) -> None:
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(phase, ev)
+        except Exception:  # noqa: BLE001 - a display problem must never break the agent
+            pass
 
     def finish(self, result: BaseModel | None) -> Trace:
         """Compute totals, attach the final result, return the trace."""

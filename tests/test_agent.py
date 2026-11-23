@@ -85,6 +85,16 @@ def test_happy_path(agent):
     assert steps[:6] == ["extract", "conflicts", "filter", "retrieve", "choose", "verify"]
 
 
+def test_titles_come_from_catalogue_not_llm(agent):
+    with_years = json.dumps({"picks": [
+        pick(7, "Edge of Tomorrow (2014)", "every battle feel fresh and exciting"),
+        pick(8, "Oceans 11", "Pure heist fun from start to finish"),
+    ]})
+    agent.llm.responses = [EXTRACT, with_years]
+    result, _ = agent.recommend("prompt", new_memory())
+    assert [p.title for p in result.picks] == ["Edge of Tomorrow", "Ocean's Eleven"]
+
+
 def test_bad_quote_triggers_rechoose(agent):
     bad = json.dumps({"picks": [
         pick(7, "Edge of Tomorrow", "the best time travel movie ever made, truly"),  # invented
@@ -149,3 +159,19 @@ def test_relax_ladder_never_touches_rating_or_exclusions():
     assert hard.max_age_rating == "PG" and hard.exclude_genres == ["Comedy"]
     assert next_action(1, None, 0) == "relax"
     assert next_action(10, None, 2) == "give_up"
+
+
+def test_on_step_reports_each_step_live(agent):
+    seen = []
+    agent.llm.responses = [EXTRACT, GOOD]
+    agent.recommend("prompt", new_memory(), on_step=lambda phase, ev: seen.append((phase, ev.step)))
+    assert seen[:4] == [("start", "extract"), ("end", "extract"), ("start", "conflicts"), ("end", "conflicts")]
+    assert ("end", "verify") in seen and seen[-1] == ("end", "final")
+
+
+def test_broken_on_step_never_breaks_the_agent(agent):
+    def boom(phase, ev):
+        raise RuntimeError("display failed")
+    agent.llm.responses = [EXTRACT, GOOD]
+    result, _ = agent.recommend("prompt", new_memory(), on_step=boom)
+    assert result.status == "ok"

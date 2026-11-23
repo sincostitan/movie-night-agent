@@ -20,7 +20,7 @@ import os
 
 from pydantic import BaseModel, Field
 
-from agent.llm import LLMClient, Message, get_client
+from agent.llm import MODES, LLMClient, Message, get_client
 
 JUDGE_SYSTEM = (
     "You rate how well a movie fits a viewer's request, from 1 to 5.\n" + __doc__.split("Rubric:")[1]
@@ -35,6 +35,12 @@ class JudgeScore(BaseModel):
 
 
 def judge_client() -> LLMClient:
+    """The judge model: JUDGE_PROVIDER / JUDGE_MODEL if set, otherwise the partner model
+    of LLM_MODE (cloud: gemini-2.5-flash-lite, local: qwen3:4b-instruct)."""
+    mode = (os.getenv("LLM_MODE") or "").strip().lower()
+    if not os.getenv("JUDGE_PROVIDER") and mode in MODES:
+        return get_client(MODES[mode]["provider"], os.getenv("JUDGE_MODEL") or MODES[mode]["judge_model"],
+                          api_key=os.getenv("JUDGE_API_KEY") or None)
     provider = os.getenv("JUDGE_PROVIDER") or os.getenv("LLM_PROVIDER")
     model = os.getenv("JUDGE_MODEL") or (os.getenv("LLM_MODEL") if provider == os.getenv("LLM_PROVIDER") else "")
     return get_client(provider, model, api_key=os.getenv("JUDGE_API_KEY") or None)

@@ -35,10 +35,13 @@ Open **Advanced settings**:
 - **Secrets:** paste this, with your Gemini key between the quotes:
 
   ```toml
-  LLM_PROVIDER = "google"
-  LLM_MODEL = "gemini-3.5-flash-lite"
+  LLM_MODE = "cloud"
   LLM_API_KEY = "your-gemini-key"
   ```
+
+  (An app set up earlier with `LLM_PROVIDER = "google"` and `LLM_MODEL = ...` keeps
+  working; there is no need to change it.) The Cloud/Local switch never appears on the
+  hosted app, because there is no Ollama on Streamlit's servers.
 
   Secrets stay on Streamlit's servers. They are never in the repo and visitors can't
   see them. The app reads them like the `.env` file.

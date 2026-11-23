@@ -11,7 +11,7 @@ Run: `eval/results/20261107_195811/` (7 Nov 2026, about 1 h 25 min on a MacBook)
 | data | 3,000 TMDB movies, `movies_sha 9d2f013517315372`, `reviews_sha 9ad32726e15e9071` |
 | raw files | `per_request.csv` (one row per system per case), `picks.csv` (one row per pick), `summary.md` |
 
-To reproduce: `python -m eval.run_eval` with `JUDGE_MODEL=qwen3:4b-instruct` in `.env`.
+To reproduce: set `LLM_MODE=local` in `.env` (agent `qwen3.5:9b`, judge `qwen3:4b-instruct`), then run `python -m eval.run_eval`.
 
 ## 1. Main table
 

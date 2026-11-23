@@ -61,9 +61,16 @@ It is a conversation, not a search box. After an answer you can:
 
 ## Running it yourself
 
-Everything used here is free. The LLM runs on Google Gemini's free tier
-(`gemini-3.5-flash-lite`, about 5-20 s per answer), or locally with
-[Ollama](https://ollama.com) (`qwen3.5:9b`, no key needed, about 30-90 s per answer).
+Everything used here is free. There are two ways to run the LLM, chosen with one line in
+`.env` (`LLM_MODE=cloud` or `LLM_MODE=local`):
+
+- **cloud:** Google Gemini's free tier (`gemini-3.5-flash-lite`), about 5-20 s per answer,
+  needs a free key;
+- **local:** `qwen3.5:9b` on your own computer through [Ollama](https://ollama.com), no key,
+  about 1-2 min per answer.
+
+When both are set up, the page shows a **Cloud · Gemini / Local · qwen** switch in the top
+right, so you can change models in the middle of a conversation.
 The movie data is already in the repo, so no TMDB key is needed.
 
 Run each command on its own from the project folder. You need Python 3.11 or newer.
@@ -100,8 +107,15 @@ cp .env.example .env
 
 Get a free Gemini key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
 and paste it after `LLM_API_KEY=` in `.env` (no spaces, no quotes). Never commit this file.
-To use the local model instead, install Ollama, run `ollama pull qwen3.5:9b`, and switch
-to the "B) Ollama" lines in `.env`.
+
+For the local model, install [Ollama](https://ollama.com) and download qwen (about 7.6 GB):
+
+```bash
+ollama pull qwen3.5:9b
+```
+
+To start in local mode, set `LLM_MODE=local` in `.env`. You can also just use the switch on
+the page.
 
 Start the demo and open the address it prints (usually http://localhost:8501):
 

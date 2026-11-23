@@ -389,13 +389,61 @@ _PROVIDERS: dict[str, type] = {
 }
 
 
+# The two ready-made setups. `LLM_MODE=cloud|local` in .env picks one, and the
+# demo page can switch between them live when both are available.
+MODES: dict[str, dict[str, str]] = {
+    "cloud": {"provider": "google", "model": "gemini-3.5-flash-lite",
+              "judge_model": "gemini-2.5-flash-lite", "label": "Cloud · Gemini", "model_env": "CLOUD_MODEL"},
+    "local": {"provider": "ollama", "model": "qwen3.5:9b",
+              "judge_model": "qwen3:4b-instruct", "label": "Local · qwen", "model_env": "LOCAL_MODEL"},
+}
+_PLACEHOLDER_KEYS = {"", "your-gemini-key", "your-groq-key"}
+
+
+def mode_settings(mode: str) -> tuple[str, str]:
+    """(provider, model) for "cloud" or "local"; CLOUD_MODEL / LOCAL_MODEL override the model."""
+    m = MODES.get(mode.strip().lower())
+    if m is None:
+        raise LLMError(f"Unknown LLM_MODE {mode!r}; use 'cloud' or 'local'")
+    return m["provider"], (os.getenv(m["model_env"]) or m["model"]).strip()
+
+
+def current_mode() -> str | None:
+    """The mode .env asks for: LLM_MODE, or guessed from LLM_PROVIDER (older .env files)."""
+    mode = (os.getenv("LLM_MODE") or "").strip().lower()
+    if mode:
+        return mode
+    return {"google": "cloud", "ollama": "local"}.get((os.getenv("LLM_PROVIDER") or "ollama").strip())
+
+
+def mode_available(mode: str) -> tuple[bool, str]:
+    """Can this computer use the mode right now? (ok, reason if not). Used by the page toggle."""
+    provider, model = mode_settings(mode)
+    if provider == "google":
+        key = (os.getenv("LLM_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
+        return (key not in _PLACEHOLDER_KEYS), "no Gemini key in .env"
+    host = (os.getenv("OLLAMA_HOST") or "http://localhost:11434").rstrip("/")
+    try:
+        names = {m["name"] for m in requests.get(f"{host}/api/tags", timeout=1.5).json().get("models", [])}
+    except (requests.RequestException, ValueError):
+        return False, "Ollama is not running"
+    if model in names or f"{model}:latest" in names:
+        return True, ""
+    return False, f"model {model} is not installed (ollama pull {model})"
+
+
 def get_client(provider: str | None = None, model: str | None = None,
-               api_key: str | None = None) -> LLMClient:
+               api_key: str | None = None, mode: str | None = None) -> LLMClient:
     """Build the client named in `.env` (or the explicit arguments).
 
-    The judge in eval/ calls this with JUDGE_PROVIDER / JUDGE_MODEL so it can
-    use a different model from the agent.
+    Order: explicit `mode`, explicit `provider`, LLM_MODE, then LLM_PROVIDER /
+    LLM_MODEL (older .env files and the hosted app's secrets). The judge in
+    eval/ passes JUDGE_PROVIDER / JUDGE_MODEL so it can use a different model.
     """
+    mode = mode or (None if provider else (os.getenv("LLM_MODE") or "").strip() or None)
+    if mode:
+        provider, mode_model = mode_settings(mode)
+        model = model or mode_model
     provider = (provider or os.getenv("LLM_PROVIDER") or "ollama").strip()
     model = (model or os.getenv("LLM_MODEL") or "").strip()
     if provider == "fake":

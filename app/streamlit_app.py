@@ -26,6 +26,7 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from agent.llm import MODES, FakeLLM, LLMError, current_mode, get_client, mode_available  # noqa: E402
 from agent.memory import Feedback  # noqa: E402
 from agent.orchestrator import MovieAgent, new_memory  # noqa: E402
 from agent.schemas import AgentResult, Pick  # noqa: E402
@@ -146,12 +147,28 @@ h1, h2, h3 { letter-spacing: -0.01em; }
 # --------------------------------------------------------------------------- #
 
 @st.cache_resource(show_spinner="Loading movies, review index and search model…")
-def load_agent() -> MovieAgent:
-    """Load data, index, embedder and LLM client once per server process."""
-    return MovieAgent.from_disk()
+def load_base() -> MovieAgent:
+    """Movies, index and search model: loaded once per server, shared by both modes."""
+    return MovieAgent.from_disk(llm=FakeLLM())  # placeholder LLM, replaced in agent_for()
+
+
+@st.cache_resource(show_spinner=False)
+def agent_for(mode: str | None) -> MovieAgent:
+    """The agent with the LLM of one mode ("cloud" / "local"); None = whatever .env says."""
+    base = load_base()
+    llm = get_client(mode=mode) if mode else get_client()
+    return MovieAgent(base.movies, base.index, base.embedder, llm, base.config)
+
+
+@st.cache_data(ttl=20, show_spinner=False)
+def available_modes() -> list[str]:
+    """Modes this computer can use now. The hosted site has no Ollama, so it only gets cloud."""
+    return [m for m in MODES if mode_available(m)[0]]
 
 
 def init_state() -> None:
+    if "mode" not in st.session_state:
+        st.session_state.mode = current_mode()  # LLM_MODE in .env; the toggle can change it
     if "memory" not in st.session_state:
         st.session_state.memory = new_memory()
         st.session_state.history = []  # list of {"role", "content", "result", "trace"}
@@ -392,8 +409,8 @@ def render_trace(trace: Trace) -> None:
         st.json(e.model_dump(mode="json"), expanded=False)
 
 
-def header(agent: MovieAgent) -> None:
-    left, right = st.columns([5, 1], vertical_alignment="bottom")
+def header(agent: MovieAgent, modes: list[str]) -> None:
+    left, right = st.columns([4, 1.4], vertical_alignment="bottom")
     n_reviews = int((agent.index.chunks.source == "review").sum())
     left.markdown(
         '<div class="mn-title">🎬 Movie Night Agent</div>'
@@ -405,8 +422,20 @@ def header(agent: MovieAgent) -> None:
         f'<span class="mn-chip">{n_reviews:,} review chunks</span></div>',
         unsafe_allow_html=True,
     )
+    mode = st.session_state.mode
+    if len(modes) > 1 and mode in modes:  # both set up on this computer: offer the switch
+        choice = right.segmented_control(
+            "Model", options=modes, format_func=lambda m: MODES[m]["label"], default=mode,
+            key="mode_pick", label_visibility="collapsed", width="stretch",
+            help="Cloud is fast (about 5-20 s). Local runs on this computer, free and private, "
+                 "but slower (about 1-2 min). Your conversation is kept when you switch.")
+        if choice and choice != mode:
+            st.session_state.mode = choice
+            st.rerun()
     if right.button("New session", width="stretch"):
+        keep = st.session_state.get("mode")
         st.session_state.clear()
+        st.session_state.mode = keep
         st.rerun()
     st.markdown('<hr class="mn-rule">', unsafe_allow_html=True)
 
@@ -416,13 +445,19 @@ def main() -> None:
                        initial_sidebar_state="collapsed")
     st.markdown(CSS, unsafe_allow_html=True)
     init_state()
+    modes = available_modes()
+    if st.session_state.mode not in modes and modes:
+        st.session_state.mode = modes[0]  # e.g. no Gemini key yet but Ollama is running
     try:
-        agent = load_agent()
+        agent = agent_for(st.session_state.mode if st.session_state.mode in MODES else None)
     except FileNotFoundError as exc:
         st.error(f"Data not found ({exc}). Run `python -m data.fetch_tmdb` and `python -m data.build_index` first.")
         return
+    except LLMError as exc:
+        st.error(f"The model isn't set up yet: {exc}. See the README, section \"Running it yourself\".")
+        return
 
-    header(agent)
+    header(agent, modes)
     chat, side = st.columns([2.3, 1], gap="large")
 
     with side:

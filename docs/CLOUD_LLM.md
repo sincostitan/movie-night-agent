@@ -19,14 +19,13 @@ because it makes answers faster.
 2. In `.env`:
 
    ```
-   LLM_PROVIDER=google
-   LLM_MODEL=gemini-3.5-flash-lite
+   LLM_MODE=cloud
    LLM_API_KEY=<your key>
-   JUDGE_PROVIDER=google
-   JUDGE_MODEL=gemini-2.5-flash-lite
    ```
 
-   `JUDGE_API_KEY` can stay empty: the judge then uses the same key.
+   The eval's judge then uses `gemini-2.5-flash-lite` with the same key. With
+   `LLM_MODE=local` the agent uses `qwen3.5:9b` and the judge `qwen3:4b-instruct`, both
+   through Ollama.
 3. Check that it works:
 
    ```bash

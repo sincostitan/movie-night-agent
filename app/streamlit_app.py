@@ -174,6 +174,8 @@ def summarize(agent: MovieAgent, ev: TraceEvent) -> str:
         return ev.error[:140]
     if ev.step == "extract":
         req = o.get("request", {})
+        if req.get("intent") == "chat":
+            return "not a movie request: replying without searching"
         rules = [k for k, v in (req.get("hard") or {}).items() if v not in (None, [], "")]
         age = (req.get("audience") or {}).get("youngest_age")
         parts = [f"{len(rules)} hard rule{'s' * (len(rules) != 1)}" + (f" ({', '.join(rules)})" if rules else "")]
@@ -255,9 +257,9 @@ def memory_html() -> str:
     return (
         '<div class="mn-panel"><div class="mn-panel-title">Session memory</div><div class="mn-mem">'
         f"<b>Seen:</b> {items(mem.seen_ids)}<br>"
-        f"<b>Not for me:</b> {items(mem.rejected_ids)}<br>"
+        f"<b>Not for me (movies):</b> {items(mem.rejected_ids)}<br>"
         f"<b>Watching:</b> {items(mem.accepted_ids)}<br>"
-        f"<b>Dislikes:</b> {html.escape('; '.join(mem.disliked_traits)) or '—'}"
+        f"<b>Avoiding (from your messages):</b> {html.escape('; '.join(mem.disliked_traits)) or '—'}"
         "</div></div>"
     )
 
@@ -301,8 +303,11 @@ def run_agent(agent: MovieAgent, pipe_slot, log_slot, prompt: str | None = None,
         out = agent.handle_feedback(feedback, memory, on_step=on_step)
     else:
         out = agent.recommend(prompt, memory, on_step=on_step)
-    if out is None:  # "I'll watch this": nothing to re-run
-        st.toast("Enjoy the movie! 🍿")
+    if out is None:  # "I'll watch this": nothing to re-run, just answer
+        title = memory.shown_titles.get(feedback.movie_id, "it") if feedback else "it"
+        st.session_state.history.append({"role": "assistant", "content": (
+            f"Enjoy **{title}**! 🍿 I'll leave it out of future suggestions. "
+            "Ask again any time for more ideas.")})
         return
     st.session_state.pipeline, st.session_state.log = pipe, log
     result, trace = out
@@ -325,7 +330,8 @@ def render_card(agent: MovieAgent, pick: Pick, key: str, active: bool) -> Feedba
         st.markdown(f"#### {pick.title}" + (f" ({int(year)})" if pd.notna(year) else ""))
         facts = [", ".join(movie.get("genres", [])),
                  f"{int(movie['runtime_min'])} min" if pd.notna(movie.get("runtime_min")) else None,
-                 movie.get("us_certification") or "unrated"]
+                 movie.get("us_certification") if isinstance(movie.get("us_certification"), str)
+                 and movie.get("us_certification") else "unrated"]  # missing rating is NaN, not None
         st.markdown(f'<div class="mn-meta">{html.escape(" · ".join(f for f in facts if f))}</div>',
                     unsafe_allow_html=True)
         st.write(pick.reason)
@@ -348,6 +354,9 @@ def render_card(agent: MovieAgent, pick: Pick, key: str, active: bool) -> Feedba
 
 def render_result(agent: MovieAgent, result: AgentResult, turn: int, active: bool) -> Feedback | None:
     """Show status, message and cards; return feedback if a card button was clicked."""
+    if result.status == "chat":  # small talk: a plain reply, no cards
+        st.markdown(result.message)
+        return None
     cls, label = STATUS_PILL.get(result.status, ("warn", result.status))
     st.markdown(f'<span class="mn-pill {cls}">{label}</span>', unsafe_allow_html=True)
     if result.message:
@@ -422,6 +431,10 @@ def main() -> None:
         pipe_slot.markdown(pipeline_html(st.session_state.pipeline), unsafe_allow_html=True)
         log_slot.markdown(log_html(st.session_state.log), unsafe_allow_html=True)
         st.markdown(memory_html(), unsafe_allow_html=True)
+        if st.session_state.memory.disliked_traits and st.button("Forget what I said to avoid",
+                                                                 width="stretch"):
+            st.session_state.memory.clear_dislikes()
+            st.rerun()
         st.caption("Requests are logged for our course project. Please don't type personal information.")
 
     example = None
@@ -430,21 +443,25 @@ def main() -> None:
     with chat:
         if not history:  # welcome screen
             st.markdown("**Try one of these, or type your own request below.** After an answer you can "
-                        "reply with feedback like *too violent* or *something shorter*.")
+                        "reply naturally: *too violent*, *something shorter*, *I've seen Inside Out*. "
+                        "Everything you say is remembered until you start a new session.")
             cols = st.columns(2)
             for i, (label, ex) in enumerate(EXAMPLES):
                 if cols[i % 2].button(label, key=f"main_ex{i}", help=ex, width="stretch"):
                     example = ex
-        last_assistant = max((i for i, h in enumerate(history) if h["role"] == "assistant"), default=-1)
+        # card buttons stay active on the latest real answer, even after "thanks" or "hi"
+        last_answer = max((i for i, h in enumerate(history)
+                           if "result" in h and h["result"].status != "chat"), default=-1)
         for i, h in enumerate(history):
             with st.chat_message(h["role"]):
-                if h["role"] == "user":
-                    st.write(h["content"])
+                if "result" not in h:  # user message, or a plain assistant note
+                    st.markdown(h["content"])
                     continue
-                fb = render_result(agent, h["result"], turn=i, active=(i == last_assistant))
+                fb = render_result(agent, h["result"], turn=i, active=(i == last_answer))
                 feedback = feedback or fb
-                with st.expander("Full trace (JSON)"):
-                    render_trace(h["trace"])
+                if h["result"].status != "chat":
+                    with st.expander("Full trace (JSON)"):
+                        render_trace(h["trace"])
 
     prompt = st.chat_input("e.g. something funny under 2 hours for me and my 10-year-old… or 'too violent'")
     prompt = prompt or example

@@ -1,68 +1,72 @@
 # Movie Night Agent
 
-Describe the movie night you want in plain language. The agent returns 2-3
-movies that satisfy every hard requirement, and explains each one with a
-quote from a real review.
+Tell it what kind of movie night you want, in your own words, and it suggests 2-3 movies
+that fit every rule you gave. Each suggestion comes with a reason and a quote from a real
+TMDB review.
 
-> *"Not fantasy, something exciting, around 2 hours, nothing from the 90s. I'm
-> watching with my 12-year-old son. I like Mission: Impossible and John Wick."*
+> *"Not fantasy, something exciting, around 2 hours, nothing from the 90s. I'm watching
+> with my 12-year-old son. I like Mission: Impossible and John Wick."*
 >
-> → The agent notes that John Wick is rated R and the youngest viewer is 12. It keeps
-> the action style, limits results to PG-13, and recommends 2-3 verified picks.
+> The agent notices that John Wick is rated R while the youngest viewer is 12. It keeps
+> the action style as a hint, allows PG-13 at most, and says so before showing its picks.
 
-Most LLM recommenders break hard constraints and invent reviews. This system is an
-agent loop where code, not the model, enforces the rules:
+## **Live demo:** https://movie-night-agent.streamlit.app/
 
-- An LLM **extracts** constraints into a fixed JSON schema.
-- **Code** detects conflicts, filters the catalogue exactly, and retrieves candidates with local embeddings.
-- An LLM **chooses and explains** from that shortlist.
-- A **code verifier** rejects any pick that breaks a rule or misquotes a review, then
-  retries (re-choose, or relax the weakest constraint and tell the user).
-- **Session memory** applies "seen it" / "too violent" feedback on the next run.
+## Why an agent and not just a chatbot
 
-## Architecture
+A plain LLM asked the same thing often ignores the age limit or the runtime and makes up
+review quotes. Here the LLM only does the language parts. Code enforces the rules:
+
+1. **Extract** (LLM): turns the message into a fixed JSON schema of hard rules (genres,
+   runtime, years, age rating) and soft preferences (mood, similar movies, things to avoid).
+2. **Conflict check** (code): spots requests that clash, such as an R-rated favourite plus
+   a 12-year-old, and decides what to do about it.
+3. **Hard filter** (code): removes every movie in the 3,000-movie catalogue that breaks a rule.
+4. **Review search** (embeddings): finds the best matches among plots and review passages.
+5. **Pick and explain** (LLM): chooses 3 from that shortlist and quotes a review.
+6. **Verify** (code): checks every pick against the rules and checks that each quote really
+   appears in the review. If something fails, it asks again or loosens one limit (at most
+   twice) and tells the user what it changed.
+7. **Memory**: remembers the conversation until you start a new session.
 
 ```mermaid
 flowchart LR
-    U(["Prompt"]) --> E["Extract<br/>LLM"]
+    U(["Message"]) --> E["Extract<br/>LLM"]
     E --> C["Conflicts<br/>code"]
     C --> F["Hard filter<br/>code"]
-    F --> R["Retrieve<br/>embeddings"]
-    R --> CH["Choose + explain<br/>LLM"]
+    F --> R["Review search<br/>embeddings"]
+    R --> CH["Pick + explain<br/>LLM"]
     CH --> V{"Verify<br/>code"}
     V -- pass --> O(["2-3 picks"])
-    V -- "fail (≤2 retries)" --> F
+    V -- "fail (max 2 retries)" --> F
     O --> M[("Memory")]
     M -.-> E
 ```
 
-Details, schemas and trace format: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Every step is logged (input, output, time, tokens), and the demo page shows it live in an
+"Agent pipeline" panel. Details and schemas: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Repository layout
+## Talking to it
 
-```
-agent/      the agent: schemas, llm client, extract, conflicts, filter,
-            retrieve, choose, verify, relax, memory, trace, orchestrator
-  prompts/  prompt templates (versioned with the code)
-app/        Streamlit demo
-data/       movie snapshot (parquet + embedding index) and the scripts that built it
-eval/       test set, runner, baseline, metrics, LLM judge, results/
-tests/      offline unit tests (no network, no LLM)
-docs/       architecture, work plan, report material
-```
+It is a conversation, not a search box. After an answer you can:
 
-## How to run
+- click **Seen it**, **Not for me** or **I'll watch this** on a card. That movie is never
+  suggested again in this session;
+- type follow-ups like *too violent*, *something shorter* or *I've already seen Inside Out*.
+  Things you ask it to avoid are kept for the rest of the session (shown under "Avoiding",
+  with a button to forget them);
+- say *hi* or *thanks*. Small talk gets a short reply instead of a recommendation.
 
-Everything is free. By default the LLM runs in the cloud on Google Gemini's free tier
-(`gemini-3.5-flash-lite`): you need a free key, and one answer takes about 5-20 seconds. You can instead run it
-on your own computer with [Ollama](https://ollama.com): no key, but about 30-90 seconds per
-answer and a 7.6 GB download.
+**New session** clears everything.
 
-Run each command on its own, from the project folder. Don't paste several lines at once.
+## Running it yourself
 
-### 1. First-time setup (once per computer)
+Everything used here is free. The LLM runs on Google Gemini's free tier
+(`gemini-3.5-flash-lite`, about 5-20 s per answer), or locally with
+[Ollama](https://ollama.com) (`qwen3.5:9b`, no key needed, about 30-90 s per answer).
+The movie data is already in the repo, so no TMDB key is needed.
 
-Get the code (or download the ZIP from GitHub and unzip it), then go into the folder:
+Run each command on its own from the project folder. You need Python 3.11 or newer.
 
 ```bash
 git clone https://github.com/sincostitan/movie-night-agent.git
@@ -72,119 +76,84 @@ git clone https://github.com/sincostitan/movie-night-agent.git
 cd movie-night-agent
 ```
 
-Create a Python environment (Python 3.11 or newer) and install the packages (about 1.5 GB):
-
 ```bash
 python3 -m venv .venv
 ```
 
+Activate the environment. On macOS/Linux:
+
 ```bash
 source .venv/bin/activate
 ```
+
+On Windows: `.venv\Scripts\activate`
 
 ```bash
 pip install -r requirements.txt
 ```
 
-Create your settings file:
+Create your settings file (on Windows: `copy .env.example .env`):
 
 ```bash
 cp .env.example .env
 ```
 
-Get a free Gemini key: sign in at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
-with a Google account, click **Create API key**, and copy it. Open `.env` in a text editor and paste it after `LLM_API_KEY=`
-(no spaces, no quotes). Never share or commit this key.
+Get a free Gemini key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)
+and paste it after `LLM_API_KEY=` in `.env` (no spaces, no quotes). Never commit this file.
+To use the local model instead, install Ollama, run `ollama pull qwen3.5:9b`, and switch
+to the "B) Ollama" lines in `.env`.
 
-*Local alternative (no key):* install [Ollama](https://ollama.com), run
-`ollama pull qwen3.5:9b`, and in `.env` use the "B) Ollama" lines instead of the Gemini ones.
-Limits and details: [docs/CLOUD_LLM.md](docs/CLOUD_LLM.md).
-
-That's it. **The movie data is already in the repo** (`data/movies.parquet`,
-`data/reviews.parquet`, `data/index/`), so you need no TMDB key. The small
-embedding model (about 90 MB) downloads automatically the first time you run the app.
-
-### 2. Rebuilding the movie data (optional, only to refresh it)
-
-Only do this if you want newer movies or reviews. You need a free
-[TMDB API key](https://www.themoviedb.org/settings/api) in `.env` after `TMDB_API_KEY=`.
-It takes about 10 minutes, and it changes the data everyone's eval results are based on,
-so agree on it as a team first.
-
-```bash
-python -m data.fetch_tmdb --n 3000
-```
-
-```bash
-python -m data.build_index
-```
-
-### 3. Run the demo (every time)
-
-```bash
-source .venv/bin/activate
-```
+Start the demo and open the address it prints (usually http://localhost:8501):
 
 ```bash
 streamlit run app/streamlit_app.py --server.address localhost
 ```
 
-Open the URL it prints (usually http://localhost:8501; the port changes if 8501 is busy).
-`--server.address localhost` keeps it reachable only from your own computer.
-Type a request or click an example. Stop the server with Ctrl-C.
-
-The page has clickable example requests, movie cards with feedback buttons
-(I'll watch this / Seen it / Not for me), an **Agent pipeline** panel that lights up each
-step live while the agent works, a reasoning log, and the full JSON trace of every step.
-
-To host it permanently for free (a public link, laptop off), see
-[docs/DEPLOY.md](docs/DEPLOY.md). For a quick temporary link from your own computer, see
-[docs/SHARING.md](docs/SHARING.md).
-
-To ask one question without the web page:
+Or ask a single question in the terminal:
 
 ```bash
 python -m agent "a funny movie under 2 hours for me and my 10 year old"
 ```
 
-### 4. Test and evaluate
+More guides:
 
-Unit tests (offline, about 1 second):
+- [docs/DEPLOY.md](docs/DEPLOY.md): host it for free on Streamlit Community Cloud
+- [docs/SHARING.md](docs/SHARING.md): share a temporary link from your own computer
+- [docs/CLOUD_LLM.md](docs/CLOUD_LLM.md): Gemini setup, free-tier limits, privacy
+
+To refresh the movie data (optional, needs a free TMDB key in `.env`, about 10 minutes,
+and it changes the data the results are based on): `python -m data.fetch_tmdb --n 3000`,
+then `python -m data.build_index`.
+
+## Tests and evaluation
+
+Unit tests run offline in about a second and use no LLM:
 
 ```bash
 pytest
 ```
 
-Quick eval on two requests:
+The eval sends 30 test requests (standard, conflicting, impossible, vague and multi-turn)
+to three systems: the full agent, the agent without the verifier, and a plain LLM baseline.
+Start with a small run:
 
 ```bash
 python -m eval.run_eval --ids s001,s005 --no-judge
 ```
 
-Full eval (30 requests x 3 systems plus the judge):
+Full run:
 
 ```bash
 python -m eval.run_eval
 ```
 
-Results go to `eval/results/<timestamp>/`. `summary.md` there is the results table.
-
-On a free cloud tier the full eval needs a few hundred LLM calls, which can be more than
-one model's daily allowance. When a daily limit runs out, the eval **stops by itself, keeps
-everything finished so far,** and prints the command to continue, for example:
-
-```bash
-python -m eval.run_eval --resume eval/results/20261122_101500
-```
-
-Run that the next day (or when the printed wait is over), as many times as needed. If the
-judge pass stops, continue it with `--judge-only` and the same folder. See
-[docs/CLOUD_LLM.md](docs/CLOUD_LLM.md) for the limits and how to check your usage.
+Results go to `eval/results/<timestamp>/summary.md`. On a free cloud tier the full run can
+exceed the daily limit. It then stops, keeps what is finished, and prints a `--resume`
+command to continue the next day. See [docs/CLOUD_LLM.md](docs/CLOUD_LLM.md).
 
 ## Results
 
-Run `20261107_195811`, 30 test requests, each answered by three systems. Lower is better
-for the first four columns.
+First full run (`20261107_195811`), local model `qwen3.5:9b`, judge `qwen3:4b-instruct`:
 
 | system | rule violations ↓ | made-up titles ↓ | made-up quotes ↓ | wrong outcome ↓ | relevance (1-5) ↑ | LLM calls | tokens | latency p50 |
 |---|---|---|---|---|---|---|---|---|
@@ -192,20 +161,30 @@ for the first four columns.
 | agent, no verifier | 0% | 0% | 4.1% | 0% | 4.15 | 2.3 | 5,887 | 36 s |
 | **agent** | **0%** | **0%** | **0%** | **0%** | 4.01 | 2.4 | 5,942 | 59 s |
 
-- **Rules:** almost half of the plain LLM's picks break a hard requirement, such as an R-rated
-  movie for a 12-year-old or a film that is too long or too old. The agent's picks break none,
-  because code filters the catalogue before the LLM chooses.
-- **Quotes:** none of the plain LLM's "review quotes" exist. Without the verifier, 4 of the agent's 97
-  quotes were not real either. With the verifier there were 0.
-- **Impossible requests:** the plain LLM recommended movies anyway in 4 of 5 cases. The agent
-  loosened what it could, told the user, and returned no picks or one honest pick.
-- **Relevance** is about the same for all three, so the agent's gain is in correctness, not taste.
-- **Cost:** the agent uses about 2.4 LLM calls and 9× the tokens per request.
+- Almost half of the plain LLM's picks broke a hard rule (an R-rated movie for a
+  12-year-old, too long, too old). The agent's picks broke none, because code filters the
+  catalogue before the LLM chooses.
+- None of the plain LLM's review quotes were real. Without the verifier, 4 of the agent's
+  97 quotes were not real either; with it, none.
+- For impossible requests the plain LLM recommended movies anyway in 4 of 5 cases. The
+  agent loosened what it could, said so, and otherwise returned nothing.
+- Relevance is about the same for all three. The agent's gain is correctness, at the cost
+  of about 2.4 LLM calls and 9 times the tokens per request.
 
-Details, per-category numbers, failure cases and caveats: [docs/RESULTS.md](docs/RESULTS.md).
+Per-category numbers, failure cases and caveats: [docs/RESULTS.md](docs/RESULTS.md).
 
-Test set: 30 cases (10 standard, 7 conflict, 5 impossible, 4 vague, 4 multi-turn). Model:
-`qwen3.5:9b` via Ollama. Judge: `qwen3:4b-instruct`. Data snapshot: 3,000 TMDB movies
-(`movies_sha 9d2f013517315372`).
+## Repository layout
 
-Movie data from [TMDB](https://www.themoviedb.org/). This product uses the TMDB API but is not endorsed or certified by TMDB.
+```
+agent/      the agent: schemas, LLM client, extract, conflicts, filter, retrieve,
+            choose, verify, relax, memory, trace, orchestrator
+  prompts/  prompt templates
+app/        Streamlit demo page
+data/       movie snapshot (parquet + embedding index) and the scripts that built it
+eval/       test set, runner, baseline, metrics, LLM judge, results
+tests/      offline unit tests
+docs/       architecture, results, setup guides
+```
+
+Movie data from [TMDB](https://www.themoviedb.org/). This product uses the TMDB API but is
+not endorsed or certified by TMDB.

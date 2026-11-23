@@ -100,6 +100,9 @@ Source of truth: `agent/schemas.py`. Full JSON Schema:
 
 ```json
 {
+  "intent": "recommend",
+  "reply": "",
+  "seen_titles": [],
   "hard": {
     "include_genres": [],
     "exclude_genres": ["Fantasy"],
@@ -128,6 +131,8 @@ Source of truth: `agent/schemas.py`. Full JSON Schema:
 
 | field | rule |
 |---|---|
+| `intent`, `reply` | `"chat"` for messages that ask for no movie (greeting, thanks, unrelated question); the agent then returns `reply` with status `chat` and runs no other step. Plain greetings and thanks are answered in code before this call (`small_talk_reply`), so they cost no LLM call |
+| `seen_titles` | movies the user says they've seen ("I've watched Inside Out"); matched to the catalogue and added to the exclude set, like the Seen it button |
 | `hard.include_genres` | movie needs **at least one** of these (any-of) |
 | `hard.exclude_genres` | movie has **none** of these |
 | `hard.max_runtime_min` | inclusive; unknown runtime fails the rule |
@@ -225,12 +230,15 @@ Every relaxation is listed in the user-facing message and in `AgentResult.relaxa
 `SessionMemory` holds `seen_ids`, `rejected_ids`, `accepted_ids`,
 `disliked_traits`, the last `ExtractedRequest` and the turn history. On feedback:
 
-- **Seen it / Not for me** → id added to the exclude set; rerun.
-- **Free text** ("too violent", "something funnier") → stored as a disliked
-  trait; rerun from step 1 with the previous request + feedback in the
-  extraction prompt, so the LLM updates the constraints (e.g. lower the rating,
-  add to `soft.avoid`).
-- **Watch this** → recorded; no rerun.
+- **Seen it / Not for me** buttons → id added to the exclude set; rerun with the
+  last real request (small-talk turns like "thanks" are skipped).
+- **Typed follow-up** ("too violent", "something shorter") → rerun from step 1
+  with the previous request in the extraction prompt, so the LLM updates the
+  constraints. Anything that ends up in `soft.avoid` is kept as a disliked trait
+  for the rest of the session (the page shows it under "Avoiding" and can clear it).
+- **Typed "I've seen X"** → `seen_titles` → exclude set.
+- **I'll watch this** → recorded and excluded from later picks; no rerun.
+- **Small talk** ("hi", "thanks") → short reply; the previous request is kept.
 
 Memory lasts for the session (Streamlit `session_state`). There is no persistent user profile.
 

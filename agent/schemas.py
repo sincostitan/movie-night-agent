@@ -89,6 +89,17 @@ class Conflict(BaseModel):
 class ExtractedRequest(BaseModel):
     """Output schema of LLM call 1 (agent/extract.py)."""
 
+    intent: Literal["recommend", "chat"] = Field(
+        "recommend",
+        description='"chat" only when the message is not asking for a movie at all (greeting, '
+                    'thanks, unrelated question). Vague requests like "surprise me" are "recommend".',
+    )
+    reply: str = Field("", description='Only for intent "chat": 1-2 friendly sentences that answer '
+                                       "and invite a movie request.")
+    seen_titles: list[str] = Field(
+        default_factory=list,
+        description="Movies the user says in THIS message they have already seen or watched.",
+    )
     hard: HardConstraints = Field(default_factory=HardConstraints)
     soft: SoftPreferences = Field(default_factory=SoftPreferences)
     audience: Audience = Field(default_factory=Audience)
@@ -185,7 +196,7 @@ class Relaxation(BaseModel):
 # Final result
 # --------------------------------------------------------------------------- #
 
-Status = Literal["ok", "relaxed", "partial", "no_results", "error"]
+Status = Literal["ok", "relaxed", "partial", "no_results", "error", "chat"]  # chat = no movie request
 
 
 class AgentResult(BaseModel):

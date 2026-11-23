@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import logging
+import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -20,11 +22,11 @@ from agent.choose import choose
 from agent.conflicts import lookup_titles, resolve
 from agent.extract import extract
 from agent.filter import hard_filter
-from agent.llm import LLMClient, get_client
+from agent.llm import LLMClient, RateLimitError, get_client, human_wait
 from agent.memory import Feedback, SessionMemory, Turn
 from agent.retrieve import ChunkIndex, Embedder, retrieve
 from agent.schemas import AgentResult, Candidate, Conflict, Pick, PickCheck, Relaxation
-from agent.trace import Trace, Tracer
+from agent.trace import Trace, TraceEvent, Tracer
 from agent.verify import MIN_VALID_PICKS, verify
 
 log = logging.getLogger(__name__)
@@ -47,6 +49,7 @@ class AgentConfig:
     max_retries: int = 2
     use_verifier: bool = True   # False = ablation "agent_no_verifier" for the eval
     trace_dir: Path | None = Path("traces")
+    raise_rate_limits: bool = False  # True in the eval: stop the run instead of scoring an error
 
 
 class MovieAgent:
@@ -79,17 +82,33 @@ class MovieAgent:
     # ------------------------------------------------------------------ #
 
     def recommend(
-        self, prompt: str, memory: SessionMemory, request_id: str | None = None
+        self, prompt: str, memory: SessionMemory, request_id: str | None = None,
+        on_step: Callable[[str, TraceEvent], None] | None = None,
     ) -> tuple[AgentResult, Trace]:
         """Run the full loop once. Never raises on LLM failures: returns
-        status="error" with the trace so the demo and eval can show what happened."""
+        status="error" with the trace so the demo and eval can show what happened.
+
+        `on_step(phase, event)` is called as each step starts and ends (the demo
+        uses it to light up its pipeline panel live)."""
         tracer = Tracer(prompt, system=self.system_name, session_id=memory.session_id,
-                        request_id=request_id)
+                        request_id=request_id, on_event=on_step)
         try:
             result = self._run(prompt, memory, tracer)
+        except RateLimitError as exc:
+            if self.config.raise_rate_limits:
+                raise
+            result = AgentResult(
+                status="error",
+                message=("The free cloud model has reached its usage limit. Please try again in "
+                         f"{human_wait(exc.retry_after_s)}." + (" (The daily quota ran out.)" if exc.daily else "")))
         except Exception as exc:  # noqa: BLE001 - surface any failure in the trace/UI
             log.exception("agent run failed")
-            result = AgentResult(status="error", message=f"Something went wrong: {exc}")
+            # short, readable message for the page; the full error is in the trace and the log
+            detail = str(exc).splitlines()[0][:160] if str(exc) else type(exc).__name__
+            result = AgentResult(status="error", message=(
+                "Sorry, something went wrong on my side. Please try again, or rephrase the "
+                f"request. (Details: {detail})"))
+        self._remember_dislikes(memory)
         result.trace_id = tracer.trace.trace_id
         with tracer.step("final") as ev:
             ev.output = {"status": result.status, "picks": [p.movie_id for p in result.picks]}
@@ -103,8 +122,14 @@ class MovieAgent:
 
     def _run(self, prompt: str, memory: SessionMemory, tracer: Tracer) -> AgentResult:
         cfg = self.config
+        if (reply := small_talk_reply(prompt)) is not None:
+            return AgentResult(status="chat", message=reply)
         request = extract(prompt, self.llm, tracer, memory)
+        if request.intent == "chat":
+            # keep memory.last_request: "thanks" must not erase the earlier movie request
+            return AgentResult(status="chat", message=request.reply.strip() or CHAT_HELP)
         memory.last_request = request
+        self._remember_seen(request.seen_titles, memory)
         res = resolve(request, self.movies, tracer)
         applied = res.applied
         refs = lookup_titles(request.soft.similar_to, self.movies)
@@ -157,7 +182,33 @@ class MovieAgent:
                 break
             attempt += 1
 
-        return self._build_result(request, res.conflicts, applied, relaxations, passed[:3])
+        return self._build_result(request, res.conflicts, applied, relaxations,
+                                  self._catalogue_titles(passed[:3]))
+
+    def _remember_seen(self, titles: list[str], memory: SessionMemory) -> None:
+        """Typed "I've seen X" works like the Seen it button (closest catalogue match)."""
+        for _, row in lookup_titles(titles, self.movies, per_title=1).iterrows():
+            memory.seen_ids.add(int(row.movie_id))
+            memory.shown_titles.setdefault(int(row.movie_id), row.title)
+
+    @staticmethod
+    def _remember_dislikes(memory: SessionMemory) -> None:
+        """Keep what the user said to avoid ("too violent", "not gory") for the rest of
+        the session, so later requests still avoid it and the page can show it."""
+        if memory.last_request is None:
+            return
+        known = {t.lower() for t in memory.disliked_traits}
+        for trait in memory.last_request.soft.avoid:
+            if trait.strip() and trait.strip().lower() not in known:
+                memory.disliked_traits.append(trait.strip())
+                known.add(trait.strip().lower())
+
+    def _catalogue_titles(self, picks: list[Pick]) -> list[Pick]:
+        """Show the catalogue's own title, not the LLM's copy of it (which sometimes
+        adds the year, e.g. "xXx (2002)", so the page would show the year twice)."""
+        titles = dict(zip(self.movies.movie_id, self.movies.title))
+        return [p.model_copy(update={"title": titles[p.movie_id]}) if p.movie_id in titles else p
+                for p in picks]
 
     @staticmethod
     def _build_result(request, conflicts: list[Conflict], applied, relaxations: list[Relaxation],
@@ -179,20 +230,52 @@ class MovieAgent:
     # ------------------------------------------------------------------ #
 
     def handle_feedback(
-        self, feedback: Feedback, memory: SessionMemory
+        self, feedback: Feedback, memory: SessionMemory,
+        on_step: Callable[[str, TraceEvent], None] | None = None,
     ) -> tuple[AgentResult, Trace] | None:
         """Store feedback; for "seen"/"reject"/"free_text" re-run `recommend`
         with the previous prompt plus the feedback. "accept" just records it."""
         memory.add_feedback(feedback)
-        if feedback.kind == "accept" or not memory.turns:
+        last_prompt = memory.last_recommendation_prompt()
+        if feedback.kind == "accept" or last_prompt is None:
             return None
-        last_prompt = memory.turns[-1].prompt.split("\n\nFeedback on the last suggestions:")[0]
         note = {
             "seen": f"I've already seen {memory.shown_titles.get(feedback.movie_id, 'one of them')}.",
             "reject": f"Not {memory.shown_titles.get(feedback.movie_id, 'that one')}. {feedback.text}".strip(),
             "free_text": feedback.text,
         }[feedback.kind]
-        return self.recommend(f"{last_prompt}\n\nFeedback on the last suggestions: {note}", memory)
+        return self.recommend(f"{last_prompt}\n\nFeedback on the last suggestions: {note}", memory,
+                              on_step=on_step)
+
+
+CHAT_HELP = ("I'm a movie recommender. Tell me who is watching, how much time you have and what "
+             "you're in the mood for, e.g. \"a funny movie under 2 hours with my 10-year-old\".")
+_GREETING = re.compile(r"(hi+|hello+|hey+|hiya|yo|sup|good (morning|afternoon|evening)|"
+                       r"how are you( doing)?|what'?s up)( there| agent)?")
+_THANKS = re.compile(r"(thanks?( you)?( so much| a lot)?|thx|ty|cheers|ok(ay)?|cool|nice|great|"
+                     r"perfect|awesome|got it)")
+_BYE = re.compile(r"(bye+|goodbye|good night|see (you|ya)|cya)")
+
+
+def small_talk_reply(prompt: str) -> str | None:
+    """Answer plain greetings / thanks / goodbyes in code, without an LLM call.
+
+    Only whole-message matches ("hi", "thanks!", "ok bye" is not matched), so
+    anything that might be a request still goes through the agent, where the
+    extract step can still label it "chat".
+    """
+    text = re.sub(r"[^\w\s']", " ", prompt.lower()).strip()
+    text = re.sub(r"\s+", " ", text)
+    if not text:
+        return CHAT_HELP
+    if _GREETING.fullmatch(text):
+        return "Hi! " + CHAT_HELP
+    if _THANKS.fullmatch(text):
+        return ("You're welcome! Enjoy the movie 🍿 Tell me if you want more ideas, "
+                "or describe a different movie night.")
+    if _BYE.fullmatch(text):
+        return "Bye, enjoy your movie night! 🍿"
+    return None
 
 
 def new_memory() -> SessionMemory:

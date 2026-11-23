@@ -2,6 +2,11 @@
 
     python -m eval.run_eval --systems agent,agent_no_verifier,baseline
     python -m eval.run_eval --systems agent --ids s001,s005 --no-judge
+    python -m eval.run_eval --resume eval/results/<run>      continue after a rate limit
+    python -m eval.run_eval --judge-only eval/results/<run>  (re)run / continue the judge
+
+Free cloud APIs (Gemini) have per-day limits. When one runs out, the run stops,
+keeps everything finished so far, and prints the command to continue later.
 
 Writes eval/results/<timestamp>/:
     config.json      provider, model, judge model, data snapshot hash, args
@@ -30,7 +35,7 @@ from pathlib import Path
 import pandas as pd
 from dotenv import load_dotenv
 
-from agent.llm import Message
+from agent.llm import Message, RateLimitError
 from agent.memory import Feedback
 from agent.orchestrator import AgentConfig, MovieAgent, new_memory
 from agent.trace import Tracer
@@ -124,46 +129,86 @@ def write_summary(summary: pd.DataFrame, path: Path, header: str) -> None:
     path.write_text("\n".join(lines) + "\n")
 
 
-def run(systems: list[str], ids: list[str] | None, judge: bool, repeats: int) -> Path:
+def _stop_message(exc: RateLimitError, command: str) -> None:
+    print(f"\n*** Stopped: {exc}\n*** Everything finished so far is saved. "
+          f"When the limit resets, continue with:\n    {command}\n", flush=True)
+
+
+def run(systems: list[str], ids: list[str] | None, judge: bool, repeats: int,
+        resume: Path | None = None) -> Path:
     """Run everything and return the results folder. `repeats` > 1 reruns each
     case to measure variance (temperature is 0, but providers aren't fully
-    deterministic)."""
+    deterministic). `resume` continues a stopped run in its own folder,
+    skipping every (system, case, repeat) already in per_request.csv."""
     load_dotenv()
-    cases = load_testset()
-    if ids:
-        cases = [c for c in cases if c.id in set(ids)]
-    out_dir = RESULTS_DIR / datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_dir.mkdir(parents=True, exist_ok=True)
-
     cat = Catalogue.load()
-    agent = MovieAgent.from_disk(config=AgentConfig(trace_dir=None))
+    agent = MovieAgent.from_disk(config=AgentConfig(trace_dir=None, raise_rate_limits=True))
     agents = {
         "agent": agent,
         "agent_no_verifier": MovieAgent(agent.movies, agent.index, agent.embedder, agent.llm,
-                                        AgentConfig(use_verifier=False, trace_dir=None)),
+                                        AgentConfig(use_verifier=False, trace_dir=None,
+                                                    raise_rate_limits=True)),
     }
-    meta = json.loads(Path("data/index/meta.json").read_text())
-    config = {
-        "systems": systems, "n_cases": len(cases), "repeats": repeats, "judge": judge,
-        "llm": f"{agent.llm.provider}/{agent.llm.model}",
-        "judge_llm": None,
-        "data": {k: meta[k] for k in ("movies_sha", "reviews_sha", "n_movies", "built_at")},
-        "code": _git_sha(), "started_at": datetime.now().isoformat(timespec="seconds"),
-    }
+    llm_name = f"{agent.llm.provider}/{agent.llm.model}"
+
+    if resume:
+        out_dir = resume
+        config = json.loads((out_dir / "config.json").read_text())
+        if config["llm"] != llm_name:
+            raise SystemExit(f"{out_dir} was run with {config['llm']}, but .env now selects {llm_name}. "
+                             "Switch .env back, or start a new run.")
+        systems, repeats, judge = config["systems"], config["repeats"], config["judge"]
+        ids = config.get("ids")
+        config.setdefault("resumed_at", []).append(datetime.now().isoformat(timespec="seconds"))
+    else:
+        out_dir = RESULTS_DIR / datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        meta = json.loads(Path("data/index/meta.json").read_text())
+        config = {
+            "systems": systems, "ids": ids, "repeats": repeats, "judge": judge,
+            "llm": llm_name, "judge_llm": None,
+            "data": {k: meta[k] for k in ("movies_sha", "reviews_sha", "n_movies", "built_at")},
+            "code": _git_sha(), "started_at": datetime.now().isoformat(timespec="seconds"),
+        }
+    cases = load_testset()
+    if ids:
+        cases = [c for c in cases if c.id in set(ids)]
+    config["n_cases"] = len(cases)
     (out_dir / "config.json").write_text(json.dumps(config, indent=2))
-    print(f"results -> {out_dir}  ({len(cases)} cases x {systems})")
+
+    rows: list[dict] = []
+    old_picks = pd.DataFrame()
+    if resume and (out_dir / "per_request.csv").exists():
+        rows = pd.read_csv(out_dir / "per_request.csv").to_dict("records")
+        if (out_dir / "picks.csv").exists() and (out_dir / "picks.csv").stat().st_size > 1:
+            old_picks = pd.read_csv(out_dir / "picks.csv")
+    done = {(r["system"], r["id"], int(r["repeat"])) for r in rows}
+    todo = len(cases) * len(systems) * repeats - len(done)
+    print(f"results -> {out_dir}  ({len(cases)} cases x {systems}; {todo} runs to do, "
+          f"{len(done)} already done)  LLM {llm_name}", flush=True)
 
     all_records: list[PickRecord] = []
-    rows: list[dict] = []
+
+    def save() -> None:
+        pd.DataFrame(rows).to_csv(out_dir / "per_request.csv", index=False)
+        pd.concat([old_picks, records_frame(all_records)], ignore_index=True).to_csv(
+            out_dir / "picks.csv", index=False)
+
     for n, case in enumerate(cases, start=1):
         for system in systems:
             for rep in range(repeats):
+                if (system, case.id, rep) in done:
+                    continue
                 t0 = time.perf_counter()
                 try:
                     if system == "baseline":
                         recs, traces, status, detected, applied, fu = run_baseline_case(agent.llm, case, cat)
                     else:
                         recs, traces, status, detected, applied, fu = run_agent_case(agents[system], case, cat)
+                except RateLimitError as exc:  # free quota ran out: keep results, stop, resume later
+                    save()
+                    _stop_message(exc, f"python -m eval.run_eval --resume {out_dir}")
+                    return out_dir
                 except Exception as exc:  # noqa: BLE001 - one broken case must not kill a long run
                     print(f"  ! {case.id} {system} crashed: {exc!r}", flush=True)
                     recs, traces, status, detected, applied, fu = [], [], "error", [], None, None
@@ -176,9 +221,7 @@ def run(systems: list[str], ids: list[str] | None, judge: bool, repeats: int) ->
                 print(f"[{n}/{len(cases)}] {case.id} {system:<18} status={status:<10} "
                       f"picks={row['n_picks']} viol={row['n_violating']} "
                       f"quote_halluc={row['n_quote_halluc']} ({time.perf_counter() - t0:.0f}s)", flush=True)
-        # write partial results after every case so a long run can be stopped any time
-        pd.DataFrame(rows).to_csv(out_dir / "per_request.csv", index=False)
-        records_frame(all_records).to_csv(out_dir / "picks.csv", index=False)
+        save()  # after every case, so a long run can be stopped any time
 
     finalize(out_dir)
     if judge:
@@ -208,34 +251,43 @@ def judge_results(out_dir: Path, cat: Catalogue | None = None) -> None:
     cases = {c.id: c for c in load_testset()}
     jllm = judge_client()
     picks = pd.read_csv(out_dir / "picks.csv")
-    scores, notes = [], []
-    print(f"judging {len(picks)} picks with {jllm.provider}/{jllm.model}", flush=True)
-    for i, p in enumerate(picks.itertuples(), start=1):
+    config = json.loads((out_dir / "config.json").read_text())
+    judge_name = f"{jllm.provider}/{jllm.model}"
+    if "relevance" not in picks or config.get("judge_llm") not in (None, judge_name):
+        picks["relevance"], picks["judge_rationale"] = None, None  # new judge: score everything
+    picks["relevance"] = picks["relevance"].astype("float64")
+    picks["judge_rationale"] = picks["judge_rationale"].astype("object")
+    todo = picks.index[picks["relevance"].isna()]
+    print(f"judging {len(todo)} of {len(picks)} picks with {judge_name}", flush=True)
+    stopped = None
+    for i, idx in enumerate(todo, start=1):
+        p = picks.loc[idx]
         row = cat.row(int(p.movie_id)) if pd.notna(p.movie_id) else None
         if row is None:
-            scores.append(1.0)
-            notes.append("movie does not exist")
+            picks.loc[idx, ["relevance", "judge_rationale"]] = [1.0, "movie does not exist"]
             continue
         try:
             s = judge_pick(cases[p.request_id].prompt, row, jllm)
-            scores.append(float(s.score))
-            notes.append(s.rationale)
-        except Exception as exc:  # noqa: BLE001
-            scores.append(None)
-            notes.append(f"judge failed: {exc}")
+            picks.loc[idx, ["relevance", "judge_rationale"]] = [float(s.score), s.rationale]
+        except RateLimitError as exc:
+            stopped = exc
+            break
+        except Exception as exc:  # noqa: BLE001 - left unscored; a rerun of --judge-only retries it
+            picks.loc[idx, "judge_rationale"] = f"judge failed: {exc}"
         if i % 25 == 0:
-            print(f"  judged {i}/{len(picks)}", flush=True)
-    picks["relevance"], picks["judge_rationale"] = scores, notes
+            print(f"  judged {i}/{len(todo)}", flush=True)
+            picks.to_csv(out_dir / "picks.csv", index=False)
     picks.to_csv(out_dir / "picks.csv", index=False)
 
     per_request = pd.read_csv(out_dir / "per_request.csv")
     means = picks.groupby(["system", "request_id"])["relevance"].mean()
     per_request["relevance_mean"] = [means.get((r.system, r.id)) for r in per_request.itertuples()]
     per_request.to_csv(out_dir / "per_request.csv", index=False)
-    config = json.loads((out_dir / "config.json").read_text())
-    config["judge"], config["judge_llm"] = True, f"{jllm.provider}/{jllm.model}"
+    config["judge"], config["judge_llm"] = True, judge_name
     (out_dir / "config.json").write_text(json.dumps(config, indent=2))
     finalize(out_dir)
+    if stopped is not None:
+        _stop_message(stopped, f"python -m eval.run_eval --judge-only {out_dir}")
 
 
 def main() -> None:
@@ -245,9 +297,16 @@ def main() -> None:
     parser.add_argument("--no-judge", action="store_true", help="Skip LLM-judge relevance (faster).")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--judge-only", metavar="RESULTS_DIR", default=None,
-                        help="Only run the LLM judge on an existing results folder.")
+                        help="Only run the LLM judge on an existing results folder "
+                             "(continues where it stopped).")
+    parser.add_argument("--resume", metavar="RESULTS_DIR", default=None,
+                        help="Continue a run that stopped (e.g. at a daily rate limit).")
+    parser.add_argument("--max-wait", type=float, default=None, metavar="SECONDS",
+                        help="Longest rate-limit pause to sit out before stopping (default 60).")
     args = parser.parse_args()
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    if args.max_wait is not None:
+        os.environ["LLM_MAX_WAIT_S"] = str(args.max_wait)
     if args.judge_only:
         judge_results(Path(args.judge_only))
         return
@@ -256,6 +315,7 @@ def main() -> None:
         ids=args.ids.split(",") if args.ids else None,
         judge=not args.no_judge,
         repeats=args.repeats,
+        resume=Path(args.resume) if args.resume else None,
     )
 
 

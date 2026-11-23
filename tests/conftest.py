@@ -8,6 +8,8 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
+from agent import llm as _llm
+
 
 @pytest.fixture
 def movies() -> pd.DataFrame:
@@ -46,3 +48,17 @@ def chunks() -> pd.DataFrame:
              "text": "The flight sequences are the most thrilling I have seen in years."},
         ]
     )
+
+
+@pytest.fixture
+def fake_http(monkeypatch):
+    """Queue responses for requests.post; records request bodies and sleeps."""
+    state = {"queue": [], "bodies": [], "sleeps": []}
+
+    def post(url, json=None, headers=None, timeout=None):
+        state["bodies"].append(json)
+        return state["queue"].pop(0)
+
+    monkeypatch.setattr(_llm.requests, "post", post)
+    monkeypatch.setattr(_llm.time, "sleep", lambda s: state["sleeps"].append(s))
+    return state

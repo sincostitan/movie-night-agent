@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from agent.llm import LLMClient, Message
+from agent.llm import LLMClient, Message, RateLimitError
 from agent.trace import Trace, Tracer
 
 BASELINE_SYSTEM = (
@@ -45,6 +45,8 @@ def run_baseline(prompt: str, llm: LLMClient, request_id: str | None = None,
             ev.record_llm(resp)
             out = resp.parsed
             ev.output = {"picks": [p.model_dump() for p in out.picks]}
+    except RateLimitError:
+        raise  # the eval stops and resumes later instead of scoring a failure
     except Exception:  # noqa: BLE001 - a failed baseline call is a result too
         pass
     return out, tracer.finish(out)

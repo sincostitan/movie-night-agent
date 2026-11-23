@@ -3,8 +3,9 @@
 All LLM calls in the project (agent, baseline, judge) go through `get_client()`.
 Provider and model come from `.env`:
 
-    LLM_PROVIDER=ollama | google | fake      (free options; ollama is the default)
+    LLM_PROVIDER=google | ollama | fake   (free options)
     LLM_MODEL=<model id for that provider>
+    LLM_API_KEY=<key, hosted providers only>
 
 Adding a provider = one class implementing `LLMClient` + one line in
 `_PROVIDERS`. No other module may import a provider SDK directly.
@@ -57,6 +58,55 @@ class LLMResponse(Generic[T]):
 
 class LLMError(RuntimeError):
     """Raised when the provider fails or output can't be parsed after repair."""
+
+
+class RateLimitError(LLMError):
+    """The provider's free-tier limit is reached and the wait is too long to sit out.
+
+    `retry_after_s` is the provider's own estimate (None if unknown). `daily` is
+    True when a per-day quota (not a per-minute one) ran out."""
+
+    def __init__(self, message: str, retry_after_s: float | None = None, daily: bool = False) -> None:
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
+        self.daily = daily
+
+
+_DURATION = re.compile(r"(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?$")
+
+
+def parse_duration(text: str | None) -> float | None:
+    """'2m59.5s' / '7.66s' / '1h2m' / '120ms' / '30' -> seconds. None if unreadable."""
+    if not text:
+        return None
+    text = text.strip()
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    m = _DURATION.match(text)
+    if not m or not any(m.groups()):
+        return None
+    h, mins, sec, ms = (float(g) if g else 0.0 for g in m.groups())
+    return h * 3600 + mins * 60 + sec + ms / 1000
+
+
+def human_wait(seconds: float | None) -> str:
+    """Seconds -> 'about 40 seconds' / 'about 7 minutes' / 'about 2 hours'."""
+    if seconds is None:
+        return "a little while"
+    if seconds < 90:
+        return f"about {max(1, round(seconds))} seconds"
+    if seconds < 5400:
+        return f"about {round(seconds / 60)} minutes"
+    return f"about {round(seconds / 3600)} hours"
+
+
+def _max_wait(explicit: float | None) -> float:
+    """Longest rate-limit pause to sit out (LLM_MAX_WAIT_S in .env, default 60 s)."""
+    if explicit is not None:
+        return float(explicit)
+    return float(os.getenv("LLM_MAX_WAIT_S") or 60)
 
 
 class LLMClient(Protocol):
@@ -207,38 +257,108 @@ class OllamaClient(_StructuredMixin):
 
 
 class GeminiClient(_StructuredMixin):
-    """Google Gemini REST API (free tier key from Google AI Studio). Optional fallback."""
+    """Google Gemini API (free key from https://aistudio.google.com/apikey).
+
+    Free-tier rate limits: on HTTP 429 the client waits
+    when Google's suggested delay is at most `max_wait_s` (LLM_MAX_WAIT_S,
+    default 60 s), otherwise it raises `RateLimitError` (daily quota or long
+    pause). Thinking is kept to the minimum: this project wants a small, fast
+    model and does its own checking in code.
+    """
 
     provider = "google"
     URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
-    def __init__(self, model: str, api_key: str | None = None, timeout_s: int = 120) -> None:
-        self.model = model or "gemini-2.5-flash"
-        self.api_key = api_key or os.getenv("LLM_API_KEY", "")
+    def __init__(self, model: str, api_key: str | None = None, timeout_s: int = 120,
+                 max_wait_s: float | None = None) -> None:
+        self.model = model or self.DEFAULT_MODEL
+        self.api_key = (api_key or os.getenv("LLM_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
         if not self.api_key:
-            raise LLMError("GeminiClient needs an API key (LLM_API_KEY / JUDGE_API_KEY in .env)")
+            raise LLMError("Gemini needs an API key: set LLM_API_KEY in .env "
+                           "(free key at https://aistudio.google.com/apikey)")
         self.timeout_s = timeout_s
+        self.max_wait_s = _max_wait(max_wait_s)
+        # Gemini 2.5 Flash-Lite thinks only when asked; newer models take a level.
+        self.thinking: str | None = None if "2.5" in self.model else "minimal"
 
-    def _chat(self, system, messages, json_schema, temperature, max_tokens):
-        config: dict[str, Any] = {"temperature": temperature, "maxOutputTokens": max_tokens}
+    @staticmethod
+    def _wait_for(r: requests.Response) -> tuple[float | None, bool]:
+        """Google's suggested wait after a 429, and whether a per-day quota ran out."""
+        try:
+            err = r.json().get("error", {})
+        except ValueError:
+            return parse_duration(r.headers.get("retry-after")), False
+        wait, daily = None, False
+        for d in err.get("details", []):
+            if "RetryInfo" in d.get("@type", ""):
+                wait = parse_duration(d.get("retryDelay"))
+            for v in d.get("violations", []):
+                daily |= "perday" in (v.get("quotaId", "") + v.get("quotaMetric", "")).lower()
+        if wait is None:
+            m = re.search(r"retry in ([0-9hms.]+)", err.get("message", ""))
+            wait = parse_duration(m.group(1).rstrip(".")) if m else None
+        return wait, daily
+
+    def _body(self, system, messages, json_schema, temperature, max_tokens) -> dict[str, Any]:
+        config: dict[str, Any] = {"temperature": temperature, "maxOutputTokens": max_tokens, "seed": 42}
         if json_schema is not None:
             config["responseMimeType"] = "application/json"
-        body = {
+        if self.thinking:
+            config["thinkingConfig"] = {"thinkingLevel": self.thinking}
+        return {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "model" if m.role == "assistant" else "user",
                           "parts": [{"text": m.content}]} for m in messages],
             "generationConfig": config,
         }
-        try:
-            r = requests.post(self.URL.format(model=self.model), json=body, timeout=self.timeout_s,
-                              headers={"x-goog-api-key": self.api_key})
-            r.raise_for_status()
-        except requests.RequestException as exc:
-            raise LLMError(f"Gemini request failed: {exc}") from exc
-        data = r.json()
-        text = "".join(p.get("text", "") for p in data["candidates"][0]["content"]["parts"])
-        usage = data.get("usageMetadata", {})
-        return text, usage.get("promptTokenCount", 0), usage.get("candidatesTokenCount", 0)
+
+    def _chat(self, system, messages, json_schema, temperature, max_tokens):
+        headers = {"x-goog-api-key": self.api_key}
+        url = self.URL.format(model=self.model)
+        waited = 0.0
+        for attempt in range(8):
+            body = self._body(system, messages, json_schema, temperature, max_tokens)
+            try:
+                r = requests.post(url, json=body, headers=headers, timeout=self.timeout_s)
+            except requests.RequestException as exc:
+                if attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                raise LLMError(f"Gemini request failed: {exc}") from exc
+            if r.status_code == 429:
+                wait, daily = self._wait_for(r)
+                if wait is not None and not daily and waited + wait <= self.max_wait_s:
+                    time.sleep(wait + 0.5)
+                    waited += wait + 0.5
+                    continue
+                kind = "daily" if daily else "per-minute"
+                raise RateLimitError(
+                    f"Gemini free {kind} limit reached for {self.model}; try again in {human_wait(wait)}.",
+                    retry_after_s=wait, daily=daily)
+            if r.status_code == 400 and self.thinking and "think" in r.text.lower():
+                # this model doesn't take that thinking level: try "low", then the default
+                self.thinking = "low" if self.thinking == "minimal" else None
+                continue
+            if r.status_code in (500, 502, 503, 504) and attempt < 3:  # 503 = model overloaded
+                time.sleep(3 * (attempt + 1))
+                continue
+            if r.status_code in (401, 403) or (r.status_code == 400 and "API key" in r.text):
+                raise LLMError("Gemini rejected the API key (check LLM_API_KEY in .env)")
+            if r.status_code == 404:
+                raise LLMError(f"Gemini has no model {self.model!r} (check LLM_MODEL in .env)")
+            if r.status_code >= 400:
+                raise LLMError(f"Gemini error {r.status_code}: {r.text[:300]}")
+            data = r.json()
+            usage = data.get("usageMetadata", {})
+            n_in = usage.get("promptTokenCount", 0)
+            n_out = usage.get("candidatesTokenCount", 0) + usage.get("thoughtsTokenCount", 0)
+            candidates = data.get("candidates") or []
+            parts = (candidates[0].get("content") or {}).get("parts", []) if candidates else []
+            # thought summaries are flagged `thought: true`; keep only the answer
+            text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+            return text, n_in, n_out  # empty text (e.g. blocked) -> repair round / clear error
+        raise LLMError("Gemini: too many retries")
 
 
 @dataclass

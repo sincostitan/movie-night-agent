@@ -100,6 +100,9 @@ Source of truth: `agent/schemas.py`. Full JSON Schema:
 
 ```json
 {
+  "intent": "recommend",
+  "reply": "",
+  "seen_titles": [],
   "hard": {
     "include_genres": [],
     "exclude_genres": ["Fantasy"],
@@ -128,6 +131,8 @@ Source of truth: `agent/schemas.py`. Full JSON Schema:
 
 | field | rule |
 |---|---|
+| `intent`, `reply` | `"chat"` for messages that ask for no movie (greeting, thanks, unrelated question); the agent then returns `reply` with status `chat` and runs no other step. Plain greetings and thanks are answered in code before this call (`small_talk_reply`), so they cost no LLM call |
+| `seen_titles` | movies the user says they've seen ("I've watched Inside Out"); matched to the catalogue and added to the exclude set, like the Seen it button |
 | `hard.include_genres` | movie needs **at least one** of these (any-of) |
 | `hard.exclude_genres` | movie has **none** of these |
 | `hard.max_runtime_min` | inclusive; unknown runtime fails the rule |
@@ -225,12 +230,15 @@ Every relaxation is listed in the user-facing message and in `AgentResult.relaxa
 `SessionMemory` holds `seen_ids`, `rejected_ids`, `accepted_ids`,
 `disliked_traits`, the last `ExtractedRequest` and the turn history. On feedback:
 
-- **Seen it / Not for me** → id added to the exclude set; rerun.
-- **Free text** ("too violent", "something funnier") → stored as a disliked
-  trait; rerun from step 1 with the previous request + feedback in the
-  extraction prompt, so the LLM updates the constraints (e.g. lower the rating,
-  add to `soft.avoid`).
-- **Watch this** → recorded; no rerun.
+- **Seen it / Not for me** buttons → id added to the exclude set; rerun with the
+  last real request (small-talk turns like "thanks" are skipped).
+- **Typed follow-up** ("too violent", "something shorter") → rerun from step 1
+  with the previous request in the extraction prompt, so the LLM updates the
+  constraints. Anything that ends up in `soft.avoid` is kept as a disliked trait
+  for the rest of the session (the page shows it under "Avoiding" and can clear it).
+- **Typed "I've seen X"** → `seen_titles` → exclude set.
+- **I'll watch this** → recorded and excluded from later picks; no rerun.
+- **Small talk** ("hi", "thanks") → short reply; the previous request is kept.
 
 Memory lasts for the session (Streamlit `session_state`). There is no persistent user profile.
 
@@ -318,7 +326,7 @@ and caches the result in `eval/cache/`.
 
 ### Decided
 
-1. **LLM: free only.** The default is a local model through Ollama (`qwen3.5:9b`), which is free, needs no key and has no rate limits. A free hosted tier (e.g. Gemini) is a fallback behind the same `llm.py` interface, in case a teammate's laptop is too slow. Freeze the model before the final eval run.
+1. **LLM: free only.** The default is Google Gemini's free cloud tier (`GeminiClient`, `gemini-3.5-flash-lite`, see [CLOUD_LLM.md](CLOUD_LLM.md)): fast, and anyone can try the hosted demo without installing a model. Flash-Lite is Google's smallest current model, chosen to stay close to the local 9B model so the agent's checks still have errors to catch. Groq was tried first but is blocked in our region, so it was dropped. A local model through Ollama (`qwen3.5:9b`) is the no-key alternative behind the same `llm.py` interface; the first eval run used it. Freeze the model before the final eval run.
 2. **Catalogue.** About 3,000 movies from `/discover` sorted by vote count, at least 500 votes. Movies with no reviews stay in the table but can't be shortlisted. First fetch (2026-11-07): 3,000 movies, 11,998 reviews, 91% of movies have at least one review, 96% have a US rating. The catalogue holds only one documentary.
 3. **Age rule:** under 10 → PG, 10-16 → PG-13, adults → no limit. Unrated is blocked when a limit applies.
 4. **`include_genres` is any-of**, not all-of.

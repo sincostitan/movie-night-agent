@@ -54,6 +54,20 @@ class SessionMemory(BaseModel):
         if self.turns:
             self.turns[-1].feedback.append(fb)
 
+    def clear_dislikes(self) -> None:
+        """Forget typed dislikes, also in the remembered request (otherwise the next
+        extraction would copy them back from the context)."""
+        self.disliked_traits.clear()
+        if self.last_request is not None:
+            self.last_request.soft.avoid = []
+
+    def last_recommendation_prompt(self) -> str | None:
+        """Prompt of the latest turn that asked for movies (skips small talk like "thanks")."""
+        for turn in reversed(self.turns):
+            if turn.result is None or turn.result.status != "chat":
+                return turn.prompt.split("\n\nFeedback on the last suggestions:")[0]
+        return None
+
     def exclude_ids(self) -> set[int]:
         """Movies that must never be recommended again this session."""
         return self.seen_ids | self.rejected_ids | self.accepted_ids

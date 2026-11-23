@@ -1,6 +1,13 @@
 [server]
-address = "localhost"   # only reachable from this computer
 headless = true
 
 [browser]
 gatherUsageStats = false
+
+[theme]
+base = "dark"
+primaryColor = "#7c9cff"
+backgroundColor = "#0d0d0f"
+secondaryBackgroundColor = "#17171b"
+textColor = "#e6e6ea"
+font = "sans serif"

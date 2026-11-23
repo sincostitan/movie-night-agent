@@ -25,7 +25,7 @@ source .venv/bin/activate
 ```
 
 ```bash
-streamlit run app/streamlit_app.py
+streamlit run app/streamlit_app.py --server.address localhost
 ```
 
 Note the port it prints (usually `8501`).
@@ -44,10 +44,11 @@ tab 1 stops the demo.
 
 ## Things to know
 
-- **Your laptop must stay on and awake** the whole time, with Ollama running.
-  On macOS you can keep it awake with `caffeinate -d` in a third tab.
-- **Speed:** each answer takes about 1 minute. Requests are handled one at a time, so
-  if two friends ask at once, the second one waits longer.
+- **Your laptop must stay on and awake** the whole time (and Ollama running, if you use
+  the local model). On macOS you can keep it awake with `caffeinate -d` in a third tab.
+- **Speed:** with Gemini an answer takes about 5-20 seconds; with the local model about
+  1 minute. Every friend's request counts toward your free daily limit (see
+  [CLOUD_LLM.md](CLOUD_LLM.md)).
 - **Anyone with the link can use it** while the tunnel is open. Share it only
   with the people you mean to, and stop it when you're done. You get a new random
   link each time.

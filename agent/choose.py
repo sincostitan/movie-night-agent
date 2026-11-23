@@ -64,7 +64,7 @@ def choose(
     prompt lists what was wrong ("quote not found in chunk r_123_0") so the
     retry can fix it instead of repeating the mistake.
     """
-    avoid = list(request.soft.avoid) + (memory.disliked_traits if memory else [])
+    avoid = list(dict.fromkeys(list(request.soft.avoid) + (memory.disliked_traits if memory else [])))
     system, user = load_prompt(
         "choose",
         prompt=prompt,

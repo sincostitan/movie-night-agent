@@ -99,7 +99,8 @@ On Windows: `.venv\Scripts\activate`
 pip install -r requirements.txt
 ```
 
-Create your settings file (on Windows: `copy .env.example .env`):
+Create your settings file, only the first time; running it again overwrites your keys
+(on Windows: `copy .env.example .env`):
 
 ```bash
 cp .env.example .env
